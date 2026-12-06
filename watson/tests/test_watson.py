@@ -16,7 +16,9 @@ from watson.watson import TriceratopsThreadValidator, ValidatorInput, Watson
 
 
 class TestsWatson(unittest.TestCase):
-    @pytest.mark.integration
+    @pytest.mark.network
+    @pytest.mark.regression
+    @pytest.mark.slow
     def test_iatson(self):
         object_dir = TestsWatson.get_path("TIC25155310_[1,_2]")
         vetting_dir = TestsWatson.get_path("vetting_test")
@@ -27,7 +29,9 @@ class TestsWatson(unittest.TestCase):
         self.assertAlmostEqual(first_row_df['prediction_value_cal_mean'].iloc[0], 0.996926236152649, 3)
         self.assertAlmostEqual(first_row_df['prediction_value_cal_std'].iloc[0], 0.00540493406486552, 3)
 
-    @pytest.mark.integration
+    @pytest.mark.network
+    @pytest.mark.e2e
+    @pytest.mark.slow
     def test_vetting_by_params(self):
         object_dir = TestsWatson.get_path("TIC25155310_[1,_2]")
         vetting_dir = object_dir + "/vetting_0/"
@@ -37,15 +41,19 @@ class TestsWatson(unittest.TestCase):
                                                     author=[constants.SPOC_AUTHOR],
                                                     cpus=1, clean=False)
             files_in_dir = os.listdir(vetting_dir)
-            self.assertTrue({"TIC 25155310_transits_validation_report.pdf",
-                             "TIC 25155310_transits_validation_report_summary.pdf"}
+            self.assertTrue({"TIC 25155310_transits_validation_report.pdf"}
                             .issubset(files_in_dir))
-            self.assertEqual(len(files_in_dir), 33)
+            # The landscape report (2.1.0) is one PDF and has no separate summary; what the vetting leaves next to it
+            # is what the report reads, not an exact number of files.
+            self.assertTrue({"metrics.csv", "folded_cadences.png", "odd_even_folded_curves.png", "triceratops"}
+                            .issubset(files_in_dir))
         finally:
             if os.path.exists(vetting_dir):
                 shutil.rmtree(vetting_dir, ignore_errors=False)
 
-    @pytest.mark.integration
+    @pytest.mark.network
+    @pytest.mark.e2e
+    @pytest.mark.slow
     def test_vetting_by_files(self):
         object_dir = TestsWatson.get_path("TIC25155310_[1,_2]")
         vetting_dir = object_dir + "/vetting_0/"
@@ -65,7 +73,9 @@ class TestsWatson(unittest.TestCase):
             if os.path.exists(vetting_dir):
                 shutil.rmtree(vetting_dir, ignore_errors=False)
 
+    @pytest.mark.network
     @pytest.mark.integration
+    @pytest.mark.slow
     def test_fov_plots(self):
         object_dir = TestsWatson.get_path("TIC25155310_[1,_2]")
         vetting_dir = object_dir + "/vetting_0/"
@@ -86,7 +96,9 @@ class TestsWatson(unittest.TestCase):
             if os.path.exists(fov_dir):
                 shutil.rmtree(fov_dir, ignore_errors=False)
 
-    @pytest.mark.integration
+    @pytest.mark.network
+    @pytest.mark.e2e
+    @pytest.mark.slow
     def test_vetting_by_files_with_fov(self):
         object_dir = TestsWatson.get_path("TIC25155310_[1,_2]")
         vetting_dir = object_dir + "/vetting_0/"
@@ -109,8 +121,7 @@ class TestsWatson(unittest.TestCase):
                                            cadence_fov=120, ra=63.3739396231274, dec=-69.226822697583, clean=False)
                 fov_mock.assert_called_once()
             files_in_dir = os.listdir(vetting_dir)
-            self.assertTrue({"TIC 25155310_transits_validation_report.pdf",
-                             "TIC 25155310_transits_validation_report_summary.pdf"}
+            self.assertTrue({"TIC 25155310_transits_validation_report.pdf"}
                             .issubset(files_in_dir))
             self.assertTrue(any(file.startswith("fov_Flux_pixels[") and file.endswith(".png")
                               for file in files_in_dir))
@@ -119,7 +130,9 @@ class TestsWatson(unittest.TestCase):
             if os.path.exists(vetting_dir):
                 shutil.rmtree(vetting_dir, ignore_errors=False)
 
-    @pytest.mark.integration
+    @pytest.mark.network
+    @pytest.mark.e2e
+    @pytest.mark.slow
     def test_vetting_by_files_with_transits_list(self):
         object_dir = TestsWatson.get_path("TIC25155310_[1,_2]")
         vetting_dir = object_dir + "/vetting_0/"
@@ -138,16 +151,18 @@ class TestsWatson(unittest.TestCase):
                                        transits_list=transits_list_df.to_dict("list"), ra=63.3739396231274,
                                         dec=-69.226822697583, clean=False)
             files_in_dir = os.listdir(vetting_dir)
-            self.assertTrue({"TIC 25155310_transits_validation_report.pdf",
-                             "TIC 25155310_transits_validation_report_summary.pdf"}
+            self.assertTrue({"TIC 25155310_transits_validation_report.pdf"}
                             .issubset(files_in_dir))
             self.assertTrue({"metrics.csv", "transit_depths.png", "triceratops"}.issubset(files_in_dir))
-            self.assertTrue(any(file.startswith("single_transit_") and file.endswith(".png")
-                               for file in files_in_dir))
+            # The landscape report (2.1.0) draws every single transit as a thumbnail inside the PDF; the PNG of each one is only
+            # written with legacy_report=True (CHANGELOG).
+            self.assertFalse(any(file.startswith("single_transit_") and file.endswith(".png")
+                                 for file in files_in_dir))
         finally:
             if os.path.exists(vetting_dir):
                 shutil.rmtree(vetting_dir, ignore_errors=False)
 
+    @pytest.mark.integration
     def test_create_report(self):
         object_dir = TestsWatson.get_path("TIC25155310_[1,_2]")
         vetting_dir = TestsWatson.get_path("vetting_report_test/")

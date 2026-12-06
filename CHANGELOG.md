@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Testing and CI
+
+- **The pull request CI ran no test.** `tox.ini` required `tox-conda`; the runner has no conda, tox said `ERROR: Cannot locate the
+  conda executable` and the job was green after 20 seconds. `tox.ini` no longer requires it (`release.sh` installs it itself) and the
+  CI runs `py311-gha`: the offline tests, not slow, in parallel by file and without `-x`, then the timings alone; plus a `package` job
+  that builds the wheel, installs it in a clean environment and checks it (`tools/verify_package.sh`).
+- Test types and conditions are markers (`pytest.ini`): `unit` (the default), `integration`, `e2e`, `smoke`, `regression`, `perf`,
+  `network`, `slow`. The old `integration` marker (needs the network) is `network` now. `docs/TESTING.md` is the strategy: what
+  runs in a pull request, at night (`.github/workflows/nightly.yml`), in the release and after it.
+- A `network` test is skipped, not failed, when MAST or TRILEGAL cannot be reached or answers a service error
+  (`watson/tests/service_errors.py`, `conftest.py`). `WATSON_TEST_NETWORK_DELAY` sets the seconds between network tests.
+- `release.sh --tests` runs `py311-gha` and `tools/verify_package.sh`; `--integration` runs `py311-local` (network and slow tests).
+  `tools/verify_release.sh VERSION` checks the published package in a clean container.
+- `test_docs_smoke.py` fails when a document passes an argument that `Watson(...)` or `vetting(...)` does not have.
+- One log file per xdist worker (`pytest_output-gwN.log`): they all truncated the same file.
+- Three of the four vetting tests (`test_vetting_by_params`, `..._with_fov`, `..._with_transits_list`) failed with the network up:
+  they expected the `*_summary.pdf`, exactly 33 files and one PNG per single transit, which the landscape report of 2.1.0 does
+  not write. They check the report PDF and the files that it reads now. All six tests that need MAST, TRILEGAL or the WATSON-NET
+  weights are `network` and `slow` (58 to 445 s each).
+- `docs/AGENTS_USER.md`: a guide for the people who use WATSON, to copy as their `AGENTS.md`. Rule 1: `Watson.vetting` deletes its
+  `output_dir` if it exists.
+
 ### Performance
 
 - The TRICERATOPS validation runs in a forked process at the same time as the DVR, the plots and the networks of the rest of the

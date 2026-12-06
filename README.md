@@ -52,6 +52,7 @@ period = 1.0491800670761966
 epoch = 1354.7155898963902
 duration_mins = 54
 depth_ppts = 0.158
+depth_err_ppts = 0.01
 sectors = 'all'
 rp_rstar = 0.01205
 a_rstar = 9 
@@ -63,10 +64,12 @@ known_transits_mask = [{'P': 3.6906682312153136, 'T0': 1356.20298505518, 'D': 56
                  {'P': 7.450690528437917, 'T0': 1355.2917484673462, 'D': 69}]
 your_execution_dir = os.getcwd() 
 object_dir = your_execution_dir + '/results'
+# output_dir is DELETED if it exists: give it a new directory every time, never the one of your inputs
+output_dir = object_dir + '/vetting'
 if not os.path.exists(object_dir):
     os.mkdir(object_dir)
-Watson(object_dir).vetting("TIC 307210830", period, epoch, duration_mins, depth_ppts, sectors, rp_rstar,
-                                       a_rstar=a_rstar, cadence=120,
+Watson(object_dir, output_dir).vetting("TIC 307210830", period, epoch, duration_mins, depth_ppts, depth_err_ppts, sectors,
+                                       rp_rstar, a_rstar=a_rstar, cadence=[120], author=['SPOC'],
                                        cpus=os.cpu_count() // 2,
                                        transits_list=None, ra=ra,
                                        dec=dec, clean=True, transits_mask=known_transits_mask)

@@ -1,4 +1,5 @@
 """Characterization of the current (portrait) vetting report, before the landscape redesign."""
+import pytest
 import glob
 import os
 import tempfile
@@ -9,6 +10,10 @@ from watson.tests.vetting_fixtures import make_vetting_dir, pdf_text, PERIOD, T0
 
 
 pdf_info = pdf_text
+
+
+# These tests build the PDF reports from stored data: several modules together, 1 to 9 s each (docs/TESTING.md).
+pytestmark = pytest.mark.integration
 
 
 class LegacyReportTest(unittest.TestCase):

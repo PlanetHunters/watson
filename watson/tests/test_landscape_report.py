@@ -1,4 +1,5 @@
 """The compact landscape vetting report (synthetic data: no network, no TPFs)."""
+import pytest
 import logging
 import os
 import tempfile
@@ -11,6 +12,10 @@ import pandas as pd
 from watson import landscape_report as lr
 from watson.tests.vetting_fixtures import (make_landscape_dir, make_vetting_dir, pdf_text, PERIOD, T0, DURATION_MIN,
                                            DEPTH_PPT)
+
+
+# These tests build the PDF reports from stored data: several modules together, 1 to 9 s each (docs/TESTING.md).
+pytestmark = pytest.mark.integration
 
 
 def inputs_for(directory, lc_file=None, transits=None, **kw):
