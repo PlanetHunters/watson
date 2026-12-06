@@ -424,6 +424,48 @@ class Watson:
         return process
 
     @staticmethod
+    def __scenario_workers(scenarios, cpus, available_memory_gb=None, gb_per_scenario=2.0, max_workers=4):
+        """
+        How many scenarios are validated at the same time: at most one for every two cpus (each scenario uses a few
+        threads for its simulations and does not scale beyond that), at most max_workers, and as many as the free
+        memory holds (a scenario keeps its own copy of the target and its simulations, about 2 GB).
+        """
+        if available_memory_gb is None:
+            try:
+                with open("/proc/meminfo") as meminfo:
+                    for line in meminfo:
+                        if line.startswith("MemAvailable:"):
+                            available_memory_gb = int(line.split()[1]) / 1024 / 1024
+            except OSError:
+                available_memory_gb = None
+        workers = min(int(scenarios), max(1, int(cpus or 1) // 2), max_workers)
+        if available_memory_gb is not None:
+            workers = min(workers, max(1, int(available_memory_gb // gb_per_scenario)))
+        return max(1, workers)
+
+    @staticmethod
+    def __validate_scenarios(inputs, cpus):
+        """
+        Validates the scenarios, at the same time in forked processes when there is room for it. They are independent
+        realisations of the same validation, so the order of the results is the one of the inputs. Every process has
+        to draw its own random numbers: a forked process inherits the state of the generator, and without a new
+        seed every scenario would be the same one (the reason why this was run one after the other).
+        """
+        workers = Watson.__scenario_workers(len(inputs), cpus)
+        if workers <= 1 or 'fork' not in multiprocessing.get_all_start_methods():
+            return [TriceratopsThreadValidator.validate(scenario_input) for scenario_input in inputs]
+        global _SCENARIO_INPUTS
+        _SCENARIO_INPUTS = inputs
+        threads = max(1, int(cpus or 1) // workers)
+        logging.info("Validating %s scenarios, %s at the same time with %s threads each", len(inputs), workers, threads)
+        try:
+            with multiprocessing.get_context('fork').Pool(processes=workers) as pool:
+                return pool.starmap(_validate_scenario_in_worker, [(index, threads) for index in range(len(inputs))],
+                                    chunksize=1)
+        finally:
+            _SCENARIO_INPUTS = None
+
+    @staticmethod
     def __fetch_trilegal_once(target):
         """
         Downloads the TRILEGAL stellar population of the TRICERATOPS target, once, before it is copied for every
@@ -654,12 +696,7 @@ class Watson:
                                         filt_lcs=filt_lcs)
                          for value in range(0, scenarios)]
         logging.info("Start validation processes")
-        #TODO fix usage of cpus returning same value for all executions
-        validation_results = []
-        for i in range(0, scenarios):
-            validation_results.append(TriceratopsThreadValidator.validate(input_n_times[i]))
-        # with Pool(processes=1) as pool:
-        #     validation_results = pool.map(TriceratopsThreadValidator.validate, input_n_times)
+        validation_results = Watson.__validate_scenarios(input_n_times, cpus)
         logging.info("Finished validation processes")
         fpp_sum = 0
         fpp2_sum = 0
@@ -3550,6 +3587,22 @@ class Watson:
         fig.suptitle(f"Odd/Even Depth Comparison (\u03c3 = {sigma:.2f})", fontsize=14)
         fig.savefig(data_dir + "/odd_even_bayesian_comparison.png", dpi=150)
         plt.close(fig)
+
+
+_SCENARIO_INPUTS = None
+
+
+def _validate_scenario_in_worker(index, threads):
+    """Validates one scenario in a forked process: new random numbers and its share of the numba threads."""
+    import random
+    random.seed()
+    np.random.seed()
+    try:
+        import numba
+        numba.set_num_threads(max(1, min(threads, numba.config.NUMBA_NUM_THREADS)))
+    except Exception:
+        logging.exception("The number of threads of the scenario could not be set")
+    return TriceratopsThreadValidator.validate(_SCENARIO_INPUTS[index])
 
 
 class TriceratopsThreadValidator:
