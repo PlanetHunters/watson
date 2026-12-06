@@ -63,9 +63,15 @@ def test_every_pool_of_watson_has_the_initializer():
     root = pathlib.Path(__file__).resolve().parents[1]
     missing = []
     for path in root.rglob("*.py"):
-        if "tests" in path.parts:
+        # tpfplotterSub is a git submodule (TPFPlotter, third party: the CI checks it out, a plain clone does not) and has
+        # Python 2 code in it; it is not ours to guard.
+        if "tests" in path.parts or "tpfplotterSub" in path.parts:
             continue
-        for node in ast.walk(ast.parse(path.read_text())):
+        try:
+            tree = ast.parse(path.read_text())
+        except SyntaxError:
+            continue  # not Python 3: it cannot create a Pool that runs
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) == "Pool":
                 if not any(keyword.arg == "initializer" for keyword in node.keywords):
                     missing.append(f"{path.relative_to(root)}:{node.lineno}")
