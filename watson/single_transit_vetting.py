@@ -781,7 +781,7 @@ def _chip_neighbours(star, neighbours, limits):
 def _chip_ffi(analysis):
     if analysis is None or not _finite(analysis.get("depth")):
         return Chip("FFI photometry", "-", GREY)
-    return Chip("FFI photometry", f"{1e3 * analysis['depth']:.2f} ppt", OK, "own aperture photometry")
+    return Chip("FFI photometry", f"{1e3 * analysis['depth']:.2f} ppt", OK, "own photometry")
 
 
 def _chip_ffi_depth(analysis, event):
@@ -816,7 +816,7 @@ def _chip_location(analysis, neighbours, star, limits):
     sig = off / err if _finite(err) and err > 0 else np.nan
     loc["sigma"], loc["err_total_px"] = sig, err
     name, tmag, dist = _closest_star(loc, neighbours, analysis.get("wcs"), star)
-    value = f"{off:.2f}±{err:.2f} px from star"
+    value = f"{off:.2f}±{err:.2f} px off"
     note = (f"{sig:.0f}σ · " if _finite(sig) else "") + ("on target" if name == "target" else
                                                      f"{name.replace('TIC ', '')} T{tmag:.1f}")
     if _finite(snr) and snr < limits["diff_min_snr"]:
