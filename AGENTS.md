@@ -46,7 +46,12 @@ watson/
 1. Instantiate `Watson(object_dir, output_dir)`.
 2. Call `vetting(id, period, t0, duration, depth, ...)`.
 3. Optionally downloads light curves / TPFs via `lcbuilder`.
-4. Runs TRICERATOPS validation to compute FPP/NFPP.
+4. Runs TRICERATOPS validation to compute FPP/NFPP. It runs in a **forked process at the same time** as steps 5-8 and the DVR
+   (they do not need each other until the report; it writes only to its own `triceratops/` directory), and is joined before the
+   Bayesian update. The TRILEGAL population is downloaded **once**, before the copies of the target are made (a copy made earlier
+   asked the web service again, one wait per scenario), and the scenarios are validated **at the same time** (one per two cpus,
+   four at most, as many as the free memory holds, ~2 GB each) with a new random seed in every process: a forked process inherits
+   the state of the generator, and without a new seed every scenario is the same one.
 5. Generates folded-curve, odd/even, secondary-event plots.
 6. Computes per-cadence SNRs, bootstrap FAP.
 7. If TPFs exist: runs centroid shifts, optical ghost, source offset, per-pixel BLS in parallel.
@@ -186,3 +191,30 @@ tox
 # or directly:
 pytest --forked -n 1 -v -x watson/tests/
 ```
+
+## Pools and threads
+
+Every `Pool` of the package starts its workers with `_one_blas_thread_per_worker`: a pool is the parallelism, and with the BLAS
+threads free every worker starts one per core and they wait for one another (the decomposition of the field-of-view figure,
+1200 x 169, took 1.7 s on a busy machine and 8 ms with one thread). `test_scenario_workers.py` walks the code and fails for a
+`Pool` without an initializer. Do not assert seconds in a test: compare with the alternative measured in the same process, or
+check a property that does not depend on the clock (see `test_fov_pixels.py`).
+
+## The field-of-view figure
+
+`Watson.plot_tpf` draws the light curve of every pixel of the TPF in **one matplotlib axes** (169 axes of their own cost seconds).
+Every pixel loses the background that the pixels share (the two main common modes of an SVD of the cube, each with its own
+amplitude: the scattered light is additive and its amplitude changes across the field) and its own slow trend, and is shown in
+units of its own noise. The first and last day of every orbit and the instants when most of the field moves at once are grey and
+not counted. The numbers (1 d trend, 2 modes, 1 d of border, 4 sigma and 30 % for the glitches) were chosen on two cutouts of one
+star and not validated elsewhere: say so if you change or rely on them. A map of the strongest dip of every pixel was tried and
+removed: on 5 other targets it did not rank an injected eclipse first where the field already had larger dips.
+
+## Documentation goes in the same pull request
+
+**Every pull request updates the documentation that its change touches, everywhere it is written, in that same pull request**:
+`README.md`, `docs/`, this file, `CHANGELOG.md` (under *Unreleased*), docstrings and the examples. Performance changes included: a
+number, a default, a log line, a file or a limitation that changed. Search them for the old behaviour before you open the pull
+request (`grep -rn`), and put a `Docs` section in the description with what you updated or why nothing needed to be. When the
+change is consumed by SHERLOCK, the pull request that bumps its pin there updates its documents. Numbers in documents say where
+they come from (target, machine, repetitions) and are ratios, not promises in seconds.
