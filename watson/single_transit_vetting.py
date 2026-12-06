@@ -599,7 +599,9 @@ def _chip_background(event, check, limits):
     if check and _finite(check["sap_depth"]) and check["sap_depth"] > 0 and _finite(check["raw_depth"]):
         ratio = check["raw_depth"] / check["sap_depth"]
         raw_note = f"bkg added back: {100 * ratio:.0f}% left"
-        raw_kills = ratio < 0.3
+        lo_, hi_ = limits["background_fraction"]
+        # adding the background back only proves an over-subtraction when the background change matches the dip
+        raw_kills = ratio < 0.3 and _finite(check["fraction"]) and lo_ < check["fraction"] < hi_
         if abs(ratio) > 2:
             raw_note = "background varies strongly"
     if not _finite(fraction):
@@ -689,9 +691,9 @@ def _chip_ffi_depth(analysis, event):
     ratio = analysis["depth"] / (event.depth_ppt / 1e3)
     if analysis.get("sky_mode") == "per frame":
         chip.value += f" ({100 * ratio:.0f}%)"
-        chip.short = f"{100 * ratio:.0f}% sky?"
-        chip.color = GOLD
-        chip.note = "sky swings > dip"
+        chip.short = f"{100 * ratio:.0f}% (sky var.)"
+        chip.color = OK if 0.6 <= ratio <= 1.5 and chip.color == OK else GOLD
+        chip.note = "per-frame sky (sky swings > dip)"
         return chip
     if ratio > 2:
         chip.color = GOLD
