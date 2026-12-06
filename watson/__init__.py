@@ -1,4 +1,4 @@
-__version__ = "2.1.3"
+__version__ = "2.2.0"
 
 # Patching all errors due to SSL certificates + TLS version fix
 import requests
