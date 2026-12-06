@@ -44,3 +44,29 @@ def test_one_worker_validates_in_line(monkeypatch):
                         staticmethod(lambda scenario_input: (scenario_input, os.getpid())))
     results = Watson._Watson__validate_scenarios([0, 1, 2], 8)
     assert results == [(0, os.getpid()), (1, os.getpid()), (2, os.getpid())]
+
+
+def test_every_scenario_worker_has_one_blas_thread(monkeypatch):
+    threadpoolctl = pytest.importorskip("threadpoolctl")
+    monkeypatch.setattr(Watson, "_Watson__scenario_workers", staticmethod(lambda scenarios, cpus, **kw: 3))
+    monkeypatch.setattr(TriceratopsThreadValidator, "validate", staticmethod(
+        lambda scenario_input: [library["num_threads"] for library in threadpoolctl.threadpool_info()
+                                if library["user_api"] == "blas"]))
+    results = Watson._Watson__validate_scenarios([0, 1, 2, 3], 8)
+    assert results and all(threads and set(threads) == {1} for threads in results)
+
+
+def test_every_pool_of_watson_has_the_initializer():
+    """A new Pool added without it is found here, whatever machine runs the test."""
+    import ast
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[1]
+    missing = []
+    for path in root.rglob("*.py"):
+        if "tests" in path.parts:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) == "Pool":
+                if not any(keyword.arg == "initializer" for keyword in node.keywords):
+                    missing.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not missing, f"Pool without an initializer: {missing}"

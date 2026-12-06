@@ -463,7 +463,7 @@ class Watson:
         threads = max(1, int(cpus or 1) // workers)
         logging.info("Validating %s scenarios, %s at the same time with %s threads each", len(inputs), workers, threads)
         try:
-            with multiprocessing.get_context('fork').Pool(processes=workers) as pool:
+            with multiprocessing.get_context('fork').Pool(processes=workers, initializer=_one_blas_thread_per_worker) as pool:
                 return pool.starmap(_validate_scenario_in_worker, [(index, threads) for index in range(len(inputs))],
                                     chunksize=1)
         finally:
@@ -1232,7 +1232,7 @@ class Watson:
                 plot_transits_inputs.append(SingleTransitProcessInput(self.data_dir, str(id), index, lc_file, lc_data_file,
                                                                       tpfs_dir, apertures, transit_times, primary_depth,
                                                                       duration, period, rp_rstar, a_rstar, transits_mask))
-            with multiprocessing.Pool(processes=cpus) as pool:
+            with multiprocessing.Pool(processes=cpus, initializer=_one_blas_thread_per_worker) as pool:
                 pool.map(Watson.plot_single_transit, plot_transits_inputs)
         if iatson_enabled:
             logging.info("Running WATSON-NET")
@@ -2541,7 +2541,7 @@ class Watson:
                                     'epoch': epoch, 'transits_mask': transits_mask, 'mission': mission,
                                     'mission_prefix': mission_prefix, 'file_dir': file_dir, 'ra': ra, 'dec': dec,
                                     'apertures': apertures})
-        with multiprocessing.Pool(processes=cpus) as pool:
+        with multiprocessing.Pool(processes=cpus, initializer=_one_blas_thread_per_worker) as pool:
             results_fold = pool.map(Watson.plot_folded_tpf, tpf_fold_inputs)
         source_offsets_diffimg = []
         source_offsets_bls = []
@@ -3070,7 +3070,7 @@ class Watson:
         for index, star_row in stars_df.iterrows():
             neighbour_inputs.append(
                 NeighbourInput(index, mission, author, round(star_row['id']), period, epoch, duration))
-        with multiprocessing.Pool(processes=1) as pool:
+        with multiprocessing.Pool(processes=1, initializer=_one_blas_thread_per_worker) as pool:
             lc_dfs = pool.map(get_neighbour_lc, neighbour_inputs)
         for index, neighbour_input in enumerate(neighbour_inputs):
             star_dist = stars_df.loc[neighbour_input.index, 'dist_arcsec']
@@ -3660,7 +3660,7 @@ class Watson:
             for i in range(0, len(tpf_source)):
                 fov_process_inputs.append(FovProcessInput(save_dir, mission, tic, cadence, ra, dec, sectors, source,
                                                           apertures, tpf_source[i], target_title))
-            with multiprocessing.Pool(processes=cpus) as pool:
+            with multiprocessing.Pool(processes=cpus, initializer=_one_blas_thread_per_worker) as pool:
                 pool.map(Watson.vetting_field_of_view_single, fov_process_inputs)
             return save_dir
         except SystemExit:
@@ -3783,6 +3783,19 @@ class Watson:
         plt.close(fig)
 
 
+def _one_blas_thread_per_worker(*_):
+    """
+    Pool initializer: the BLAS library of the process works with one thread. A pool is the parallelism, and with the
+    threads free every worker starts one per core and they wait for one another (a decomposition of 1200 x 169 took
+    1.7 s instead of 8 ms). Without threadpoolctl it does nothing.
+    """
+    try:
+        from threadpoolctl import threadpool_limits
+    except ImportError:
+        return
+    threadpool_limits(limits=1, user_api="blas")  # no ``with``: it stays for the life of the worker
+
+
 _SCENARIO_INPUTS = None
 
 
@@ -3791,6 +3804,7 @@ def _validate_scenario_in_worker(index, threads):
     import random
     random.seed()
     np.random.seed()
+    _one_blas_thread_per_worker()
     try:
         import numba
         numba.set_num_threads(max(1, min(threads, numba.config.NUMBA_NUM_THREADS)))
