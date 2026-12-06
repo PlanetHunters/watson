@@ -1,0 +1,142 @@
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from watson import single_transit_vetting as sts
+from watson.landscape_report import BAD, GOLD, OK
+from watson.single_transit_vetting import SingleTransitEvent, Star
+
+T0, DUR_H, DEPTH = 1500.0, 3.0, 0.004
+
+
+def _frame(seed=1, depth=DEPTH, t0=T0, background_bump=0.0, extra_transits=(), span=(1490.0, 1515.0),
+           cadence_d=2 / 1440):
+    rng = np.random.default_rng(seed)
+    t = np.arange(*span, cadence_d)
+    t = t[(t < 1501.8) | (t > 1503.2)]                           # an orbit gap
+    box = np.zeros_like(t)
+    for tc in (t0,) + tuple(extra_transits):
+        box += (np.abs(t - tc) < DUR_H / 48).astype(float)
+    sap_star = 1000.0 * (1 - depth * box) + rng.normal(0, 0.5, len(t))
+    bkg = 200.0 + rng.normal(0, 0.1, len(t))
+    # an object in the background pixels: the background is over-estimated and its subtraction makes a dip
+    bkg_estimate = bkg + background_bump * 1000.0 * (np.abs(t - t0) < DUR_H / 48)
+    sap = sap_star + bkg - bkg_estimate
+    frame = pd.DataFrame({"time": t, "flux": sap / np.median(sap), "sap_flux": sap, "sap_bkg": bkg_estimate,
+                          "centroid_x": 50 + rng.normal(0, 1e-3, len(t)), "centroid_y": 60 + rng.normal(0, 1e-3, len(t)),
+                          "motion_x": rng.normal(0, 1e-3, len(t)), "motion_y": rng.normal(0, 1e-3, len(t)),
+                          "sector": 10})
+    return frame
+
+
+def _event(**kw):
+    values = dict(object_id="TIC 1", t0=T0, duration_h=DUR_H, depth_ppt=1e3 * DEPTH, snr_red=12.0, shape_dbic=60.0,
+                  centroid_p=0.4, motion_depth_fraction=1.0)
+    values.update(kw)
+    return SingleTransitEvent(**values)
+
+
+def test_sheet_is_written_offline_as_pdf_and_png(tmp_path):
+    frame = _frame()
+    for name in ("sheet.pdf", "sheet.png"):
+        path = sts.single_transit_sheet(_event(), frame, str(tmp_path / name), star=Star(tmag=10.0), online=False)
+        assert path == str(tmp_path / name)
+        assert os.path.getsize(path) > 10_000
+    assert not [p for p in os.listdir(tmp_path) if p.endswith(".tmp")]
+
+
+def test_background_check_tells_a_real_dip_from_an_over_subtracted_background():
+    real = sts.background_check(_frame(), _event())
+    assert real["sap_depth"] == pytest.approx(DEPTH, rel=0.15)
+    assert real["raw_depth"] == pytest.approx(DEPTH, rel=0.25)          # the star itself dims
+    fake = sts.background_check(_frame(depth=0.0, background_bump=DEPTH), _event())
+    assert fake["sap_depth"] == pytest.approx(DEPTH, rel=0.15)
+    assert abs(fake["raw_depth"]) < 0.3 * DEPTH                         # nothing left with the background added back
+    assert fake["fraction"] == pytest.approx(1.0, abs=0.2)
+
+
+def test_background_chip_is_red_for_an_asteroid_like_event_and_green_for_a_transit():
+    limits = sts.LIMITS
+    fake_event = _event(background_fraction=1.0, background_flux_p=1e-4)
+    fake = sts._chip_background(fake_event, sts.background_check(_frame(depth=0, background_bump=DEPTH), fake_event),
+                                limits)
+    assert fake.color == BAD
+    real_event = _event(background_fraction=0.02, background_flux_p=0.6)
+    real = sts._chip_background(real_event, sts.background_check(_frame(), real_event), limits)
+    assert real.color == OK
+    # a background change far above the depth (scattered light) is only a warning
+    assert sts._chip_background(_event(background_fraction=6.0, background_flux_p=1e-3), None, limits).color == GOLD
+
+
+def test_alternative_models_prefer_the_transit_for_a_box_and_the_step_for_a_step():
+    x = np.linspace(-12, 12, 600)
+    rng = np.random.default_rng(3)
+    box = 1 - 0.005 * (np.abs(x) < DUR_H / 2) + rng.normal(0, 5e-4, len(x))
+    models = sts.alternative_models(x, box, DUR_H)
+    assert min(models, key=lambda k: models[k][1]) == "transit"
+    step = 1 - 0.005 * (x > 0.5) + rng.normal(0, 5e-4, len(x))
+    models = sts.alternative_models(x, step, DUR_H)
+    assert models["step"][1] < models["transit"][1]
+
+
+def test_period_scan_finds_the_other_transit_and_excludes_short_periods():
+    frame = _frame(extra_transits=(T0 + 9.0,), span=(1494.5, 1515.0))   # T0 - 9 and T0 + 18 without data
+    scan = sts.period_scan(frame, _event(), 1.0, 100.0, 1500)
+    assert scan is not None
+    p, status = scan["periods"], scan["status"]
+    assert status[np.argmin(np.abs(p - 9.0))] == 2                       # predicts the second dip
+    assert np.all(status[(p > 1.0) & (p < 2.0)] == 1)                    # flat epochs exclude short periods
+    assert any(abs(t - (T0 + 9.0)) < 0.1 for t in scan["dips"])
+    assert status[p > 30].min() == 0                                     # long periods: no other epoch with data
+
+
+def test_gap_distance_is_measured_when_not_given():
+    frame = _frame()
+    chip = sts._chip_gap(_event(t0=1501.7), frame, sts.LIMITS)           # just before the orbit gap
+    assert chip.color == BAD
+    assert sts._chip_gap(_event(), frame, sts.LIMITS).color == OK
+
+
+def test_asteroid_chip_uses_the_closest_approach_during_the_transit():
+    star = Star(ra=10.0, dec=0.0)
+    objects = pd.DataFrame({"name": ["Rock"], "ra": [10.0 + 20 * 21 / 3600], "dec": [0.0], "v": [14.0]})
+    objects = sts._with_separation(objects, star)
+    assert sts._chip_asteroids(star, objects, sts.LIMITS).color == OK            # 20 px at mid-transit
+    track = {"Rock": {"ra": np.array([]), "dec": np.array([]), "min_sep_px": 1.2}}
+    assert sts._chip_asteroids(star, objects, sts.LIMITS, track).color == BAD    # but crosses the star
+
+
+def test_sheet_never_raises(tmp_path):
+    assert sts.single_transit_sheet(_event(), pd.DataFrame({"time": [], "flux": []}), str(tmp_path / "a.pdf"),
+                                    online=False) in (None, str(tmp_path / "a.pdf"))
+    assert sts.single_transit_sheet({"t0": 1.0}, _frame(), str(tmp_path / "b.pdf"), online=False) is None
+    minimal = _frame()[["time", "flux"]]
+    assert sts.single_transit_sheet(_event(), minimal, str(tmp_path / "c.pdf"), online=False) == str(tmp_path / "c.pdf")
+
+
+def test_event_from_a_moriarty_row():
+    row = pd.Series({"object_id": "TIC 5", "t0": 2000.0, "duration_h": 2.0, "depth_ppt": 1.5, "snr_red": np.nan,
+                     "background_fraction": 0.7, "unrelated": 3})
+    event = SingleTransitEvent.from_row(row)
+    assert event.object_id == "TIC 5" and event.background_fraction == 0.7 and np.isnan(event.snr_red)
+
+
+def test_cutout_analysis_with_constant_sky_ignores_a_sky_change():
+    n, size = 300, 15
+    t = np.linspace(T0 - 0.5, T0 + 0.5, n)
+    yy, xx = np.mgrid[:size, :size]
+    star_image = 500 * np.exp(-((xx - 7) ** 2 + (yy - 7) ** 2) / 2.0)
+    sky = 100 + 20 * (np.abs(t - T0) < DUR_H / 48)          # the sky pixels brighten during the "event" only
+    cube = np.array([star_image + s for s in sky])
+    cube[:, 7, 7] += 0                                       # the star does not change
+
+    class Wcs:
+        def all_world2pix(self, ra, dec, origin):
+            return 7.0, 7.0
+
+    cutout = {"time": t, "flux": cube, "quality": np.zeros(n, int), "wcs": Wcs()}
+    result = sts.cutout_analysis(cutout, _event(), Star(ra=1.0, dec=1.0))
+    # with a constant sky the aperture sees the sky change as a brightening, never as a transit-like dip
+    assert result["depth"] < 0
