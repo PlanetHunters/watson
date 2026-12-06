@@ -328,8 +328,8 @@ def period_scan(frame, event, period_min=1.0, period_max=1000.0, n_periods=4000)
     """Periods allowed by the other epochs, and the other dips that a period would explain.
 
     For every trial period, each other epoch with data is classified by the box depth there: flat (shallower than a
-    third of the event depth with an error below a quarter of it) excludes the period; a dip (deeper than half the
-    event depth at more than 3 sigma) is a possible further transit. Circular orbits, the event duration at every
+    third of the event depth with an error below a quarter of it) excludes the period; a dip (between half and twice
+    the event depth at more than 5 sigma) is a possible further transit. Circular orbits, the event duration at every
     epoch; for display, not a replacement of the period posterior of the characterization.
     """
     t = frame["time"].to_numpy()
@@ -370,7 +370,7 @@ def period_scan(frame, event, period_min=1.0, period_max=1000.0, n_periods=4000)
             if value[0] < depth / 3 and value[1] < depth / 4:
                 excluded = True
                 break
-            if value[0] > depth / 2 and value[0] > 3 * value[1]:
+            if depth / 2 < value[0] < 2 * depth and value[0] > 5 * value[1]:
                 dip = True
                 epoch = round(x / d)                  # one entry per epoch, whatever the period that predicts it
                 if epoch not in dips or value[0] > dips[epoch][1][0]:
@@ -548,6 +548,7 @@ class Chip:
     value: str
     color: str
     note: str = ""
+    short: str = ""          # value for the summary table
 
 
 def _chip_snr(event, limits):
@@ -610,7 +611,7 @@ def _chip_background(event, check, limits):
     else:
         color = OK
     value = f"{fraction:.2f} × depth" + (f" · p {p:.0e}" if _finite(p) else "")
-    return Chip("Background", value, color, raw_note or "asteroids, scattered light")
+    return Chip("Background", value, color, raw_note or "asteroids, scattered light", f"{fraction:.2f}")
 
 
 def _chip_centroid(event, limits, frame=None):
@@ -632,7 +633,7 @@ def _chip_motion(event, limits, frame=None):
     if not _finite(v):
         return Chip("Pointing", "-", GREY)
     color = BAD if v < limits["motion_depth_fraction"] else (GOLD if v < 0.8 else OK)
-    return Chip("Pointing", f"{100 * v:.0f}% depth left", color, note)
+    return Chip("Pointing", f"{100 * v:.0f}% depth left", color, note, f"{100 * v:.0f}%")
 
 
 def _chip_asteroids(star, objects, limits, track=None):
@@ -654,7 +655,8 @@ def _chip_asteroids(star, objects, limits, track=None):
     # an object crossing the aperture or the background pixels next to it makes a dip or a bump
     color = BAD if best.sep_px < limits["asteroid_px_soft"] and best.v < limits["asteroid_v"] else \
         (GOLD if best.sep_px < 2 * limits["asteroid_px_soft"] and best.v < limits["asteroid_v"] else OK)
-    return Chip("Asteroids", f"{best['name']} V{best.v:.1f}, {best.sep_px:.1f} px", color, note)
+    return Chip("Asteroids", f"{best['name']} V{best.v:.1f}, {best.sep_px:.1f} px", color, note,
+                f"V{best.v:.0f} {best.sep_px:.1f}px")
 
 
 def _chip_neighbours(star, neighbours, limits):
@@ -664,14 +666,14 @@ def _chip_neighbours(star, neighbours, limits):
     close = others.loc[(others["sep_px"] < limits["neighbour_px"]) &
                        (others["Tmag"] < (star.tmag if _finite(star.tmag) else 99) + limits["neighbour_dmag"])]
     if close.empty:
-        return Chip("Neighbours", f"none < {limits['neighbour_px']:g} px", OK, f"{len(others)} within 6 px")
+        return Chip("Neighbours", f"none < {limits['neighbour_px']:g} px", OK, f"{len(others)} within 6 px", "none")
     best = close.sort_values("Tmag").iloc[0]
     return Chip("Neighbours", f"{len(close)} close, ΔT {best.Tmag - star.tmag:+.1f}", GOLD,
-                f"nearest {best.sep_px:.1f} px")
+                f"nearest {best.sep_px:.1f} px", f"ΔT {best.Tmag - star.tmag:+.1f}")
 
 
 def _chip_ffi(analysis):
-    if analysis is None:
+    if analysis is None or not _finite(analysis.get("depth")):
         return Chip("FFI photometry", "-", GREY)
     return Chip("FFI photometry", f"{1e3 * analysis['depth']:.2f} ppt",
                 BAD if analysis["peak_offset_px"] > 1.5 else OK,
@@ -685,6 +687,7 @@ def _chip_ffi_depth(analysis, event):
     ratio = analysis["depth"] / (event.depth_ppt / 1e3)
     if analysis.get("sky_mode") == "per frame":
         chip.value += f" ({100 * ratio:.0f}%)"
+        chip.short = f"{100 * ratio:.0f}% sky?"
         chip.color = GOLD
         chip.note = "sky swings > dip"
         return chip
@@ -695,6 +698,7 @@ def _chip_ffi_depth(analysis, event):
     elif ratio < 0.6 and chip.color == OK:
         chip.color = GOLD
     chip.value += f" ({100 * ratio:.0f}%)"
+    chip.short = f"{100 * ratio:.0f}%"
     return chip
 
 
@@ -705,7 +709,8 @@ def _chip_catalogues(matches):
         return Chip("TOI / CTOI", "none", OK, "new signal")
     hit = [m for m in matches if m["match"]]
     names = ", ".join(f"{m['catalogue']} {m['id']}" for m in (hit or matches)[:2])
-    return Chip("TOI / CTOI", names, BLUE, "explains this event" if hit else "another signal")
+    return Chip("TOI / CTOI", names, BLUE, "explains this event" if hit else "another signal",
+                "this event" if hit else "other")
 
 
 def _chip_periods(scan):
@@ -714,7 +719,7 @@ def _chip_periods(scan):
     n = len(scan["dips"])
     color = BLUE if n else OK
     return Chip("Other epochs", f"{100 * scan['allowed_fraction']:.0f}% P allowed", color,
-                f"{n} other dips" if n else "no other dip")
+                f"{n} other dips" if n else "no other dip", f"{n} dips" if n else "none")
 
 
 def build_chips(event, star, frame, check, objects, neighbours, analysis, matches, scan, limits, track=None):
@@ -1197,8 +1202,8 @@ def summary_pages(rows, title=None):
                     fig.add_artist(FancyBboxPatch((x_chips + j * w_chip + .002, y + .002), w_chip - .004, step - .006,
                                                   boxstyle="round,pad=0,rounding_size=0.003",
                                                   transform=fig.transFigure, facecolor=chip.color, edgecolor="none"))
-                    fig.text(x_chips + (j + .5) * w_chip, y + .009, _short(chip.value), fontsize=4.8, color="white",
-                             ha="center")
+                    fig.text(x_chips + (j + .5) * w_chip, y + .009, _short(chip.short or chip.value, 11), fontsize=5,
+                             color="white", ha="center")
                 if inputs is None:
                     fig.text(x_chips, y + .008, "not prepared (no light curve)", fontsize=6, color=MUTED)
             fig.text(.03, .03, "Ordered by warnings (red counts 3, amber 1). Pages after the summary: one sheet per "
