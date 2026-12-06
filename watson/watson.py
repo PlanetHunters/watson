@@ -1,5 +1,6 @@
 # from __future__ import print_function, absolute_import, division
 import base64
+import contextlib
 import copy
 import logging
 import multiprocessing
@@ -37,7 +38,10 @@ import lcbuilder
 import lightkurve
 from lightkurve import MPLSTYLE, KeplerLightCurve
 import numpy as np
+import matplotlib
+import matplotlib.patches
 import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection, PatchCollection
 import matplotlib.gridspec as gridspec
 import yaml
 from astropy.timeseries.periodograms import BoxLeastSquares
@@ -459,7 +463,7 @@ class Watson:
         threads = max(1, int(cpus or 1) // workers)
         logging.info("Validating %s scenarios, %s at the same time with %s threads each", len(inputs), workers, threads)
         try:
-            with multiprocessing.get_context('fork').Pool(processes=workers) as pool:
+            with multiprocessing.get_context('fork').Pool(processes=workers, initializer=_one_blas_thread_per_worker) as pool:
                 return pool.starmap(_validate_scenario_in_worker, [(index, threads) for index in range(len(inputs))],
                                     chunksize=1)
         finally:
@@ -1228,7 +1232,7 @@ class Watson:
                 plot_transits_inputs.append(SingleTransitProcessInput(self.data_dir, str(id), index, lc_file, lc_data_file,
                                                                       tpfs_dir, apertures, transit_times, primary_depth,
                                                                       duration, period, rp_rstar, a_rstar, transits_mask))
-            with multiprocessing.Pool(processes=cpus) as pool:
+            with multiprocessing.Pool(processes=cpus, initializer=_one_blas_thread_per_worker) as pool:
                 pool.map(Watson.plot_single_transit, plot_transits_inputs)
         if iatson_enabled:
             logging.info("Running WATSON-NET")
@@ -2537,7 +2541,7 @@ class Watson:
                                     'epoch': epoch, 'transits_mask': transits_mask, 'mission': mission,
                                     'mission_prefix': mission_prefix, 'file_dir': file_dir, 'ra': ra, 'dec': dec,
                                     'apertures': apertures})
-        with multiprocessing.Pool(processes=cpus) as pool:
+        with multiprocessing.Pool(processes=cpus, initializer=_one_blas_thread_per_worker) as pool:
             results_fold = pool.map(Watson.plot_folded_tpf, tpf_fold_inputs)
         source_offsets_diffimg = []
         source_offsets_bls = []
@@ -3066,7 +3070,7 @@ class Watson:
         for index, star_row in stars_df.iterrows():
             neighbour_inputs.append(
                 NeighbourInput(index, mission, author, round(star_row['id']), period, epoch, duration))
-        with multiprocessing.Pool(processes=1) as pool:
+        with multiprocessing.Pool(processes=1, initializer=_one_blas_thread_per_worker) as pool:
             lc_dfs = pool.map(get_neighbour_lc, neighbour_inputs)
         for index, neighbour_input in enumerate(neighbour_inputs):
             star_dist = stars_df.loc[neighbour_input.index, 'dist_arcsec']
@@ -3228,13 +3232,37 @@ class Watson:
     FOV_PIXELS_MAX_POINTS = 700
 
     @staticmethod
-    def detrend_pixel_cube(time, cube, window_days=FOV_PIXELS_DETREND_WINDOW_DAYS):
-        """Divides the light curve of every pixel by its own trend, all the pixels at once.
+    def __remove_common_modes(flux, valid_pixels, modes):
+        """Subtracts from every pixel the projection on the main modes that the pixels share (flux is T x pixels)."""
+        columns = np.flatnonzero(valid_pixels)
+        if modes <= 0 or len(columns) <= modes:
+            return flux
+        filled = np.where(np.isfinite(flux[:, columns]), flux[:, columns], 0.0)
+        # The matrix is small. With the threads of the BLAS library that are left free (all the cores) the
+        # decomposition took 1.7 s on a busy machine and takes 8 ms with one thread: the threads wait for one another.
+        try:
+            from threadpoolctl import threadpool_limits
+            one_thread = threadpool_limits(limits=1, user_api="blas")
+        except ImportError:
+            one_thread = contextlib.nullcontext()
+        with one_thread:
+            u, singular, vt = np.linalg.svd(filled, full_matrices=False)
+        modes = min(modes, len(singular))
+        flux = flux.copy()
+        flux[:, columns] = flux[:, columns] - (u[:, :modes] * singular[:modes]) @ vt[:modes]
+        return flux
 
-        The trend of a pixel is the median of its normalised flux in bins of a quarter of the window, joined by
-        straight lines. It follows variations slower than about the window, and a transit (hours) does not move the
-        median of a bin of several hours. It costs a few ms for the whole cube; a biweight on every pixel, one by one,
-        takes seconds to tens of seconds.
+    @staticmethod
+    def detrend_pixel_cube(time, cube, window_days=FOV_PIXELS_DETREND_WINDOW_DAYS, common_modes=2):
+        """Removes from the light curve of every pixel what all the pixels share and then its own slow trend.
+
+        The scattered light of a sector is a ramp at the border of every orbit that adds to the flux of every pixel,
+        with an amplitude that changes across the field. The main common modes of all the pixels (a singular value
+        decomposition of the cube: the star is in a handful of pixels, the rest is sky) are subtracted from each
+        pixel with its own amplitude. What is left of the trend of a pixel is the median of its flux in bins of a
+        quarter of the window, joined by straight lines, which is subtracted too. A transit (hours) does not move the median
+        of a bin of several hours. It costs a few ms for the whole cube; a biweight on every pixel, one by one, takes
+        seconds to tens of seconds.
 
         Parameters
         ----------
@@ -3244,20 +3272,23 @@ class Watson:
             Flux of every pixel, shape (T, rows, columns).
         window_days : float
             Time scale of the trend.
+        common_modes : int
+            Number of common modes removed from every pixel.
 
         Returns
         -------
         ndarray
-            The flux over its trend, shape (T, rows, columns). Pixels with no valid data are NaN.
+            The flux that remains, in the units of the cube and around zero, shape (T, rows, columns). Pixels with no
+            valid data are NaN.
         """
         time = np.asarray(time, dtype=float)
         n_time, rows, columns = cube.shape
         flux = np.asarray(cube, dtype=float).reshape(n_time, rows * columns)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
-            median = np.nanmedian(flux, axis=0)
-            valid_pixels = np.isfinite(median) & (median != 0)
-            flux = flux / np.where(valid_pixels, median, np.nan)
+            flux = flux - np.nanmedian(flux, axis=0)
+            valid_pixels = np.isfinite(flux).any(axis=0)
+            flux = Watson.__remove_common_modes(flux, valid_pixels, common_modes)
             width = window_days / 4.0
             first = np.nanmin(time)
             bin_index = np.floor((time - first) / width).astype(int)
@@ -3269,7 +3300,7 @@ class Watson:
             good = np.isfinite(values[:, pixel])
             if good.sum() >= 2:
                 trend[:, pixel] = np.interp(time, centres[good], values[good, pixel])
-        return (flux / trend).reshape(n_time, rows, columns)
+        return (flux - trend).reshape(n_time, rows, columns)
 
     @staticmethod
     def clip_and_bin_pixel_cube(time, cube, max_points=FOV_PIXELS_MAX_POINTS, upper_sigma=5):
@@ -3301,6 +3332,27 @@ class Watson:
         return np.asarray(time, dtype=float), flux.reshape(len(time), rows, columns)
 
     @staticmethod
+    def fov_pixel_limits(values, low_percentile=0.5, high_percentile=99.5, margin=0.15):
+        """Vertical limits for the curve of a pixel: where most of its points are, not where the most extreme one is.
+
+        The ramps at the border of every orbit leave a few isolated points far from the rest, and an axis that has to
+        reach them squeezes the whole curve into a line. The percentiles leave out the 1 % of the points that is
+        farthest away, so a dip that lasts a few bins (a transit, the eclipse of a neighbour) is inside.
+
+        Returns
+        -------
+        tuple or None
+            The (lower, upper) limits, or None if the pixel has no finite value.
+        """
+        values = np.asarray(values, dtype=float)
+        values = values[np.isfinite(values)]
+        if len(values) == 0:
+            return None
+        low, high = np.percentile(values, [low_percentile, high_percentile])
+        pad = margin * (high - low) if high > low else max(abs(high), 1.0) * 1e-3
+        return low - pad, high + pad
+
+    @staticmethod
     def plot_tpf(tpf, sector, aperture, dir):
         """Plot the light curve of every TPF pixel with the aperture mask and save it to file.
 
@@ -3324,7 +3376,7 @@ class Watson:
             os.mkdir(dir)
         path = dir + "/fov_Flux_pixels[" + str(sector) + "].png"
         try:
-            Watson.__plot_detrended_pixels(tpf, aperture, path)
+            Watson.__plot_detrended_pixels(tpf, aperture, path, sector)
         except Exception:
             logging.exception("The detrended FOV curves could not be drawn. Drawing them as they are")
             plt.close("all")
@@ -3333,45 +3385,187 @@ class Watson:
         plt.close("all")
 
     @staticmethod
-    def __plot_detrended_pixels(tpf, aperture, path):
+    def fov_edge_mask(times, gap_days=0.5, edge_days=1.0):
+        """The times that are within edge_days of the start or the end of a stretch of continuous data.
+
+        The scattered light of a sector is strongest in the first days after every gap (the border of an orbit), and
+        the trend of a pixel does not follow it there: what is left would look like a dip in every pixel. Those
+        times are drawn but not counted as dips.
+        """
+        times = np.asarray(times, dtype=float)
+        edge = np.zeros(len(times), dtype=bool)
+        if len(times) == 0:
+            return edge
+        finite = np.flatnonzero(np.isfinite(times))
+        if len(finite) == 0:
+            return edge
+        starts = [finite[0]] + [finite[i + 1] for i in range(len(finite) - 1)
+                                if times[finite[i + 1]] - times[finite[i]] > gap_days]
+        ends = [finite[i] for i in range(len(finite) - 1)
+                if times[finite[i + 1]] - times[finite[i]] > gap_days] + [finite[-1]]
+        for start in starts:
+            edge |= (times >= times[start]) & (times <= times[start] + edge_days)
+        for end in ends:
+            edge |= (times <= times[end]) & (times >= times[end] - edge_days)
+        return edge
+
+    @staticmethod
+    def fov_common_glitches(z, sigma=4.0, fraction=0.3):
+        """The bins in which a large part of the pixels is off at the same time.
+
+        A dip of a star that is in a few pixels does not move most of the field. When most of it moves at once it is
+        the telescope (a momentum dump, a jump of the pointing, a spike of scattered light) and not a star.
+
+        Parameters
+        ----------
+        z : ndarray
+            The curves in units of the noise of every pixel, shape (B, rows, columns).
+        """
+        z = np.asarray(z, dtype=float)
+        flat = z.reshape(z.shape[0], -1)
+        valid = np.isfinite(flat)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            off = (np.abs(np.where(valid, flat, 0.0)) > sigma) & valid
+            share = off.sum(axis=1) / np.maximum(valid.sum(axis=1), 1)
+        return share > fraction
+
+    @staticmethod
+    def pixel_noise_scores(curves):
+        """The curves of the pixels in units of the noise of every pixel (median absolute deviation), around zero.
+
+        Parameters
+        ----------
+        curves : ndarray
+            The binned flux of every pixel, shape (B, rows, columns).
+
+        Returns
+        -------
+        ndarray
+            The same shape. Pixels without data, or with no scatter at all, are NaN.
+        """
+        n_bins, rows, columns = curves.shape
+        flux = np.asarray(curves, dtype=float).reshape(n_bins, rows * columns)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            median = np.nanmedian(flux, axis=0)
+            noise = 1.4826 * np.nanmedian(np.abs(flux - median), axis=0)
+            noise = np.where(noise > 0, noise, np.nan)
+            z = (flux - median) / noise
+        return z.reshape(n_bins, rows, columns)
+
+    @staticmethod
+    def __plot_detrended_pixels(tpf, aperture, path, sector=None):
         time = np.asarray(tpf.time.value, dtype=float)
         cube = np.asarray(tpf.flux.value, dtype=float)
         finite_time = np.isfinite(time)
         time, cube = time[finite_time], cube[finite_time]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            level = np.nanmedian(cube, axis=0)
         detrended = Watson.detrend_pixel_cube(time, cube)
         times, curves = Watson.clip_and_bin_pixel_cube(time, detrended)
         rows, columns = curves.shape[1], curves.shape[2]
-        mask = np.asarray(tpf._parse_aperture_mask(aperture))
-        figure, axes = plt.subplots(rows, columns, figsize=(8, 8), squeeze=False,
-                                    gridspec_kw={"wspace": 0.01, "hspace": 0.01})
         bin_minutes = (np.nanmedian(np.diff(times)) * 24 * 60) if len(times) > 1 else float("nan")
-        figure.suptitle("Target ID: {0}, {1:.2f} - {2:.2f}, detrended (trend of {3:.1f} d), bins of {4:.0f} min".format(
-            tpf.targetid, time[0], time[-1], Watson.FOV_PIXELS_DETREND_WINDOW_DAYS, bin_minutes), fontsize=9)
-        for row in range(rows):
-            for column in range(columns):
-                axis = axes[rows - row - 1, column]
-                axis.set_xticks([])
-                axis.set_yticks([])
-                y = curves[:, row, column]
-                if not np.isfinite(y).any():
-                    axis.axis("off")
-                    continue
-                axis.plot(times, y, marker=".", color="black", ms=0.5, lw=0)
-                axis.margins(y=0.1, x=0)
-                in_aperture = mask[row, column]
-                for spine in axis.spines.values():
-                    spine.set_linewidth(2 if in_aperture else 0.6)
-                    spine.set_edgecolor("red" if in_aperture else "0.4")
-                if row == 0 and column == 0:
-                    axis.set_xlabel(f"{tpf.column}", fontsize=7)
-                    axis.set_ylabel(f"{tpf.row}", fontsize=7)
-                if row == 0 and column == columns - 1:
-                    axis.set_xlabel(f"{tpf.column + columns - 1}", fontsize=7)
-                if row == rows - 1 and column == 0:
-                    axis.set_ylabel(f"{tpf.row + rows - 1}", fontsize=7)
-        figure.supxlabel("Time / Column (pixel)", fontsize=8)
-        figure.supylabel("Flux over its trend / Row (pixel)", fontsize=8)
-        figure.savefig(path)
+        z = Watson.pixel_noise_scores(curves)
+        edge = Watson.fov_edge_mask(times) | Watson.fov_common_glitches(z)
+        mask = np.asarray(tpf._parse_aperture_mask(aperture))
+        low_z, high_z, dip_sigma = -7.0, 5.0, -3.0
+        figure = plt.figure(figsize=(16, 8.6))
+        grid = figure.add_gridspec(1, 2, width_ratios=[2.15, 1], left=0.045, right=0.975, top=0.9, bottom=0.07,
+                                   wspace=0.12)
+        panel = figure.add_subplot(grid[0])
+        side = grid[1].subgridspec(2, 1, height_ratios=[1.25, 1], hspace=0.2)
+        # the tint of every panel is how much light the pixel gets, so that the star is seen in the grid
+        brightness = np.log10(np.clip(level, 1e-3, None))
+        finite_levels = brightness[np.isfinite(brightness)]
+        low_level, high_level = (np.percentile(finite_levels, [5, 99.5]) if len(finite_levels) else (0.0, 1.0))
+        tint = matplotlib.colormaps["Blues"]
+        # One axes holds the whole grid: pixel (row, column) is the square [column, column + 1] x [row, row + 1]
+        # and its curve is drawn inside it. 169 axes of their own cost seconds to create, this costs milliseconds.
+        gap = 0.04
+        inner = 1 - 2 * gap
+        n_bins = len(times)
+        flat_z = z.reshape(n_bins, rows * columns)
+        has_data = np.isfinite(flat_z)
+        pixel_has_data = has_data.any(axis=0)
+        row_of, column_of = (index.reshape(-1) for index in np.mgrid[0:rows, 0:columns])
+        t_first, t_last = np.nanmin(times), np.nanmax(times)
+        u = (times - t_first) / max(t_last - t_first, 1e-9)
+        px = column_of[None, :] + gap + inner * u[:, None]
+        scale = (flat_z.clip(low_z, high_z) - low_z) / (high_z - low_z)
+        py = row_of[None, :] + gap + inner * scale
+        is_edge = edge[:, None]
+        dips = (flat_z < dip_sigma) & ~is_edge & has_data
+        below = (flat_z < low_z) & ~is_edge & has_data
+        dark = has_data & ~dips & ~is_edge
+        grey = has_data & is_edge
+        panel.add_collection(PatchCollection(
+            [matplotlib.patches.Rectangle((column_of[p], row_of[p]), 1, 1) for p in np.flatnonzero(pixel_has_data)],
+            facecolors=[tint(0.03 + 0.42 * np.clip((brightness.reshape(-1)[p] - low_level)
+                                                    / max(high_level - low_level, 1e-9), 0, 1))
+                        for p in np.flatnonzero(pixel_has_data)],
+            edgecolors="0.5", linewidths=0.5, zorder=1))
+        zero = row_of + gap + inner * (0 - low_z) / (high_z - low_z)
+        panel.add_collection(LineCollection(
+            [[(column_of[p] + gap, zero[p]), (column_of[p] + 1 - gap, zero[p])] for p in np.flatnonzero(pixel_has_data)],
+            colors="0.55", linewidths=0.4, zorder=2))
+        panel.plot(px[grey], py[grey], ".", color="0.72", ms=1.3, lw=0, zorder=3, rasterized=True)
+        panel.plot(px[dark], py[dark], ".", color="0.2", ms=1.3, lw=0, zorder=4, rasterized=True)
+        panel.plot(px[dips & ~below], py[dips & ~below], ".", color="crimson", ms=2.6, lw=0, zorder=5, rasterized=True)
+        triangles_y = np.broadcast_to(row_of[None, :] + gap + inner * 0.7 / (high_z - low_z), px.shape)
+        panel.plot(px[below], triangles_y[below], "v", color="crimson", ms=2.6, lw=0, zorder=5, rasterized=True)
+        in_aperture = mask.reshape(-1)
+        panel.add_collection(PatchCollection(
+            [matplotlib.patches.Rectangle((column_of[p], row_of[p]), 1, 1)
+             for p in np.flatnonzero(in_aperture & pixel_has_data)],
+            facecolors="none", edgecolors="red", linewidths=2.2, zorder=6))
+        panel.set_xlim(0, columns)
+        panel.set_ylim(0, rows)
+        panel.set_xticks([0.5, columns - 0.5])
+        panel.set_xticklabels([f"{tpf.column}", f"{tpf.column + columns - 1}"], fontsize=7)
+        panel.set_yticks([0.5, rows - 0.5])
+        panel.set_yticklabels([f"{tpf.row}", f"{tpf.row + rows - 1}"], fontsize=7)
+        panel.tick_params(length=0)
+        panel.set_xlabel("Time across every panel / Column (pixel)", fontsize=8)
+        panel.set_ylabel("Row (pixel)", fontsize=8)
+        for spine in panel.spines.values():
+            spine.set_visible(False)
+        extent = (tpf.column - 0.5, tpf.column + columns - 0.5, tpf.row - 0.5, tpf.row + rows - 0.5)
+        axis = figure.add_subplot(side[0])
+        image = axis.imshow(brightness, origin="lower", extent=extent, cmap="Blues", interpolation="nearest")
+        for row, column in zip(*np.nonzero(mask)):
+            axis.add_patch(matplotlib.patches.Rectangle((tpf.column + column - 0.5, tpf.row + row - 0.5), 1, 1,
+                                                        fill=False, edgecolor="red", lw=1.6))
+        axis.set_title("Light of every pixel", fontsize=11)
+        axis.set_xlabel("Column (pixel)", fontsize=8)
+        axis.set_ylabel("Row (pixel)", fontsize=8)
+        axis.tick_params(labelsize=7)
+        colorbar = figure.colorbar(image, ax=axis, fraction=0.046, pad=0.03)
+        colorbar.set_label("log10 flux (e-/s)", fontsize=8)
+        colorbar.ax.tick_params(labelsize=7)
+        legend = figure.add_subplot(side[1])
+        legend.axis("off")
+        legend.set_xlim(0, 1)
+        legend.set_ylim(0, 1)
+        legend.text(0, 0.98, "How to read the curves", fontsize=10, weight="bold", va="top")
+        legend.text(0, 0.9, "Every panel is one pixel, minus the background and its own trend,\n"
+                            "in units of its own noise (bins of {0:.0f} min, trend of {1:.1f} d).".format(
+                                bin_minutes, Watson.FOV_PIXELS_DETREND_WINDOW_DAYS), fontsize=8.5, va="top")
+        entries = (("o", "0.2", 4, "the data"),
+                   ("o", "crimson", 5, "below {0:.0f} sigma".format(-dip_sigma)),
+                   ("v", "crimson", 5, "far below the scale"),
+                   ("o", "0.72", 4, "first and last day of every orbit, and the instants when most of the field\n"
+                                    "moves at once: not counted"),
+                   ("s", "red", 7, "aperture (red frame in the maps)"))
+        y = 0.68
+        for marker, colour, size, text in entries:
+            legend.plot([0.03], [y], marker=marker, color=colour, ms=size, lw=0, markerfacecolor=colour if marker != "s" else "none")
+            legend.text(0.08, y, text, fontsize=8.5, va="center")
+            y -= 0.14 if "\n" in text else 0.1
+        figure.suptitle("{0}{1}: light curve of every pixel".format(
+            tpf.targetid, f", sector {sector}" if sector is not None else ""), fontsize=11)
+        figure.savefig(path, dpi=110)
 
     @staticmethod
     def compute_pixels_curves(tpf):
@@ -3466,7 +3660,7 @@ class Watson:
             for i in range(0, len(tpf_source)):
                 fov_process_inputs.append(FovProcessInput(save_dir, mission, tic, cadence, ra, dec, sectors, source,
                                                           apertures, tpf_source[i], target_title))
-            with multiprocessing.Pool(processes=cpus) as pool:
+            with multiprocessing.Pool(processes=cpus, initializer=_one_blas_thread_per_worker) as pool:
                 pool.map(Watson.vetting_field_of_view_single, fov_process_inputs)
             return save_dir
         except SystemExit:
@@ -3589,6 +3783,19 @@ class Watson:
         plt.close(fig)
 
 
+def _one_blas_thread_per_worker(*_):
+    """
+    Pool initializer: the BLAS library of the process works with one thread. A pool is the parallelism, and with the
+    threads free every worker starts one per core and they wait for one another (a decomposition of 1200 x 169 took
+    1.7 s instead of 8 ms). Without threadpoolctl it does nothing.
+    """
+    try:
+        from threadpoolctl import threadpool_limits
+    except ImportError:
+        return
+    threadpool_limits(limits=1, user_api="blas")  # no ``with``: it stays for the life of the worker
+
+
 _SCENARIO_INPUTS = None
 
 
@@ -3597,6 +3804,7 @@ def _validate_scenario_in_worker(index, threads):
     import random
     random.seed()
     np.random.seed()
+    _one_blas_thread_per_worker()
     try:
         import numba
         numba.set_num_threads(max(1, min(threads, numba.config.NUMBA_NUM_THREADS)))
