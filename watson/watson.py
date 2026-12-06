@@ -3164,9 +3164,89 @@ class Watson:
         model[model < 1] = 1 - ((1 - model[model < 1]) * depth / (1 - np.min(model)))
         return model_time, model
 
+    FOV_PIXELS_DETREND_WINDOW_DAYS = 1.0
+    FOV_PIXELS_MAX_POINTS = 700
+
+    @staticmethod
+    def detrend_pixel_cube(time, cube, window_days=FOV_PIXELS_DETREND_WINDOW_DAYS):
+        """Divides the light curve of every pixel by its own trend, all the pixels at once.
+
+        The trend of a pixel is the median of its normalised flux in bins of a quarter of the window, joined by
+        straight lines. It follows variations slower than about the window, and a transit (hours) does not move the
+        median of a bin of several hours. It costs a few ms for the whole cube; a biweight on every pixel, one by one,
+        takes seconds to tens of seconds.
+
+        Parameters
+        ----------
+        time : ndarray
+            Times in days, shape (T,).
+        cube : ndarray
+            Flux of every pixel, shape (T, rows, columns).
+        window_days : float
+            Time scale of the trend.
+
+        Returns
+        -------
+        ndarray
+            The flux over its trend, shape (T, rows, columns). Pixels with no valid data are NaN.
+        """
+        time = np.asarray(time, dtype=float)
+        n_time, rows, columns = cube.shape
+        flux = np.asarray(cube, dtype=float).reshape(n_time, rows * columns)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            median = np.nanmedian(flux, axis=0)
+            valid_pixels = np.isfinite(median) & (median != 0)
+            flux = flux / np.where(valid_pixels, median, np.nan)
+            width = window_days / 4.0
+            first = np.nanmin(time)
+            bin_index = np.floor((time - first) / width).astype(int)
+            bin_medians = pd.DataFrame(flux).groupby(bin_index).median()
+        centres = first + (bin_medians.index.values + 0.5) * width
+        values = bin_medians.values
+        trend = np.full_like(flux, np.nan)
+        for pixel in np.flatnonzero(valid_pixels):
+            good = np.isfinite(values[:, pixel])
+            if good.sum() >= 2:
+                trend[:, pixel] = np.interp(time, centres[good], values[good, pixel])
+        return (flux / trend).reshape(n_time, rows, columns)
+
+    @staticmethod
+    def clip_and_bin_pixel_cube(time, cube, max_points=FOV_PIXELS_MAX_POINTS, upper_sigma=5):
+        """Clips the outliers of every pixel and averages the cadences in bins, so that at most max_points are drawn.
+
+        Only upwards outliers (cosmic rays, flares of a neighbour) are clipped, at upper_sigma times the median
+        absolute deviation. Nothing is clipped downwards: the dips that this figure is for, an eclipse in a pixel
+        next to the target, can be tens of sigma deep in a faint pixel and would be taken for outliers.
+
+        Returns
+        -------
+        tuple
+            The times of the bins (B,) and the flux of every pixel in them (B, rows, columns).
+        """
+        n_time, rows, columns = cube.shape
+        flux = np.array(cube, dtype=float).reshape(n_time, rows * columns)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=RuntimeWarning)
+            median = np.nanmedian(flux, axis=0)
+            sigma = 1.4826 * np.nanmedian(np.abs(flux - median), axis=0)
+            flux[(flux - median) > upper_sigma * sigma] = np.nan
+            per_bin = int(np.ceil(n_time / max_points))
+            if per_bin > 1:
+                padding = (-n_time) % per_bin
+                flux = np.vstack([flux, np.full((padding, flux.shape[1]), np.nan)])
+                times = np.concatenate([np.asarray(time, dtype=float), np.full(padding, np.nan)])
+                flux = np.nanmean(flux.reshape(-1, per_bin, flux.shape[1]), axis=1)
+                time = np.nanmean(times.reshape(-1, per_bin), axis=1)
+        return np.asarray(time, dtype=float), flux.reshape(len(time), rows, columns)
+
     @staticmethod
     def plot_tpf(tpf, sector, aperture, dir):
-        """Plot TPF pixel image with aperture mask and save to file.
+        """Plot the light curve of every TPF pixel with the aperture mask and save it to file.
+
+        The curves are detrended (every pixel over its own trend) and drawn averaged in bins, so that the dips
+        stand out and the figure does not take seconds more for every extra thousand cadences. If anything fails
+        the figure is made as lightkurve draws it.
 
         Parameters
         ----------
@@ -3182,9 +3262,56 @@ class Watson:
         logging.info("Plotting FOV curves for sector %.0f", sector)
         if not os.path.exists(dir):
             os.mkdir(dir)
-        tpf.plot_pixels(aperture_mask=aperture)
-        plt.savefig(dir + "/fov_Flux_pixels[" + str(sector) + "].png")
-        plt.close()
+        path = dir + "/fov_Flux_pixels[" + str(sector) + "].png"
+        try:
+            Watson.__plot_detrended_pixels(tpf, aperture, path)
+        except Exception:
+            logging.exception("The detrended FOV curves could not be drawn. Drawing them as they are")
+            plt.close("all")
+            tpf.plot_pixels(aperture_mask=aperture)
+            plt.savefig(path)
+        plt.close("all")
+
+    @staticmethod
+    def __plot_detrended_pixels(tpf, aperture, path):
+        time = np.asarray(tpf.time.value, dtype=float)
+        cube = np.asarray(tpf.flux.value, dtype=float)
+        finite_time = np.isfinite(time)
+        time, cube = time[finite_time], cube[finite_time]
+        detrended = Watson.detrend_pixel_cube(time, cube)
+        times, curves = Watson.clip_and_bin_pixel_cube(time, detrended)
+        rows, columns = curves.shape[1], curves.shape[2]
+        mask = np.asarray(tpf._parse_aperture_mask(aperture))
+        figure, axes = plt.subplots(rows, columns, figsize=(8, 8), squeeze=False,
+                                    gridspec_kw={"wspace": 0.01, "hspace": 0.01})
+        bin_minutes = (np.nanmedian(np.diff(times)) * 24 * 60) if len(times) > 1 else float("nan")
+        figure.suptitle("Target ID: {0}, {1:.2f} - {2:.2f}, detrended (trend of {3:.1f} d), bins of {4:.0f} min".format(
+            tpf.targetid, time[0], time[-1], Watson.FOV_PIXELS_DETREND_WINDOW_DAYS, bin_minutes), fontsize=9)
+        for row in range(rows):
+            for column in range(columns):
+                axis = axes[rows - row - 1, column]
+                axis.set_xticks([])
+                axis.set_yticks([])
+                y = curves[:, row, column]
+                if not np.isfinite(y).any():
+                    axis.axis("off")
+                    continue
+                axis.plot(times, y, marker=".", color="black", ms=0.5, lw=0)
+                axis.margins(y=0.1, x=0)
+                in_aperture = mask[row, column]
+                for spine in axis.spines.values():
+                    spine.set_linewidth(2 if in_aperture else 0.6)
+                    spine.set_edgecolor("red" if in_aperture else "0.4")
+                if row == 0 and column == 0:
+                    axis.set_xlabel(f"{tpf.column}", fontsize=7)
+                    axis.set_ylabel(f"{tpf.row}", fontsize=7)
+                if row == 0 and column == columns - 1:
+                    axis.set_xlabel(f"{tpf.column + columns - 1}", fontsize=7)
+                if row == rows - 1 and column == 0:
+                    axis.set_ylabel(f"{tpf.row + rows - 1}", fontsize=7)
+        figure.supxlabel("Time / Column (pixel)", fontsize=8)
+        figure.supylabel("Flux over its trend / Row (pixel)", fontsize=8)
+        figure.savefig(path)
 
     @staticmethod
     def compute_pixels_curves(tpf):
