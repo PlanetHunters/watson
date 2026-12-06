@@ -22,6 +22,7 @@ np.int = int
 import scipy.integrate
 scipy.integrate.trapz = np.trapz
 import triceratops.triceratops as tr
+import triceratops.funcs as trilegal_funcs
 from triceratops.triceratops import target
 from uncertainties import ufloat
 
@@ -399,6 +400,23 @@ class Watson:
         logging.info("Bayesian combined FPP: %.4f, NFPP: %.4f (nn_score=%.4f)",
                      combined_fpp, combined_nfpp, nn_score)
 
+    @staticmethod
+    def __fetch_trilegal_once(target):
+        """
+        Downloads the TRILEGAL stellar population of the TRICERATOPS target, once, before it is copied for every
+        scenario. TRICERATOPS keeps the downloaded file in the target so that it does not ask the web service again,
+        but every scenario works on its own copy: a copy made before the download has nothing kept and asks for the
+        population again, one wait of the web service per scenario (a minute each). It is only a saving, so if
+        anything goes wrong the scenarios ask for it themselves, as they always did.
+        """
+        try:
+            if getattr(target, "trilegal_fname", 0) is None and getattr(target, "trilegal_url", None) is not None:
+                logging.info("Downloading the TRILEGAL stellar population once for all the scenarios")
+                target.trilegal_fname = trilegal_funcs.save_trilegal(target.trilegal_url, target.ID)
+        except Exception:
+            logging.exception("The TRILEGAL stellar population could not be downloaded in advance")
+            target.trilegal_fname = None
+
     def execute_triceratops(self, cpus, indir, object_id, sectors, lc_file, transit_depth, period, t0,
                             transit_duration, rp_rstar, a_rstar, bins, scenarios, sigma_mode, contrast_curve_file,
                             additional_stars_file, transits_mask, star_file, ignore_ebs, resolved_companion,
@@ -602,6 +620,7 @@ class Watson:
         if np.isnan(target.stars.loc[0, 'Teff']):
             target.stars.loc[0, 'Teff'] = star_df['Teff']
         bound_stars = additional_stars_df.loc[additional_stars_df['bound'] == True, 'obj_id'].tolist() if additional_stars_df is not None else []
+        Watson.__fetch_trilegal_once(target)
         logging.info("Preparing validation processes inputs")
         input_n_times = [ValidatorInput(save_dir, copy.deepcopy(target), bin_centers, bin_means, sigma, period, depth,
                                         valid_apertures, value, contrast_curve_file, ignore_ebs=ignore_ebs,
