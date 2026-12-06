@@ -807,7 +807,9 @@ def _draw_zoom(ax, frame, event):
         order = np.argsort(x)
         for name, (model, bic) in models.items():
             color, ls, lw = styles[name]
-            label = name if name == "transit" else f"{name} (ΔBIC {bic - reference:+.0f})"
+            delta = bic - reference
+            label = name if name == "transit" else \
+                (f"{name}: transit better by ΔBIC {delta:.0f}" if delta > 0 else f"{name}: BETTER than transit by {-delta:.0f}")
             ax.plot(x[order], model[order], ls, color=color, lw=lw, label=label)
         ax.legend(fontsize=5.5, frameon=False, loc="lower left", ncol=2)
     ax.set_xlabel("hours from t0")
