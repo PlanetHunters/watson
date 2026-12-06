@@ -9,7 +9,10 @@ measured):
 - the flux with the SPOC background added back (an over-estimated background, usually an asteroid crossing the
   background pixels, makes a dip that disappears there), the background itself, the centroids and the pointing;
 - a full-frame-image cutout (TESScut): mean image with the aperture, the neighbours of the TIC and the track of the
-  known solar-system objects (SkyBoT), and the in-transit minus out-of-transit image, with our own photometry;
+  known solar-system objects (SkyBoT), and the out-of-transit minus in-transit image, with our own photometry;
+- where the dip is (on or off the target): the sub-pixel centroid of that difference image (local linear trend per
+  pixel, 2-D Gaussian fit, frame bootstrap for the error) against the out-of-transit centroid, and the catalogued star
+  closest to it;
 - the periods allowed by the other epochs of the light curve and the other dips that a period would explain.
 
 Every panel and every online query (TESScut, SkyBoT, TIC, ExoFOP) is optional and isolated: a panel that cannot be
@@ -69,6 +72,12 @@ LIMITS = {
     "asteroid_v": 18.0,
     "neighbour_px": 1.5,             # neighbours within this distance and at most this fainter: contamination
     "neighbour_dmag": 3.0,
+    "diff_sys_px": 0.15,             # systematic error of the dip centroid (PSF model, cutout astrometry), added in quadrature
+    "diff_offset_px": 0.5,           # dip centroid this far from the catalogue position of the target, at >= diff_sigma: red
+    "diff_offset_px_soft": 0.25,     # amber
+    "diff_sigma": 3.0,
+    "diff_min_snr": 3.0,             # below this S/N of the dimming in the difference image the test is not decisive
+    "diff_dipole": 0.3,              # negative lobe / peak of the difference image around the dip: image moved
 }
 
 
@@ -534,13 +543,106 @@ def cutout_analysis(cutout, event, star):
     depth, depth_err = box_depth(t[near], flux[near] / np.nanmedian(flux[near]), event.t0, d)
     mean = np.nanmean(cube[outside], axis=0)
     sky_free = cube - background[:, None, None]
-    difference = np.nanmean(sky_free[outside], axis=0) - np.nanmean(sky_free[inside], axis=0)   # positive: dims
+    difference = _difference_image(t, sky_free, inside, outside, event.t0)                        # positive: dims
     peak = np.unravel_index(np.nanargmax(np.where(radius < 4, difference, np.nan)), difference.shape)
-    return {"mean": mean, "difference": difference, "aperture": aperture, "cx": cx, "cy": cy,
+    location = _try("difference centroid", difference_centroid, t, sky_free, inside, outside, event.t0, (cx, cy))
+    return {"mean": mean, "difference": difference, "aperture": aperture, "cx": cx, "cy": cy, "location": location,
             "time": t[near], "flux": flux[near] / np.nanmedian(flux[near]),
             "background": background[near], "depth": depth, "depth_err": depth_err,
             "peak_offset_px": float(np.hypot(peak[1] - cx, peak[0] - cy)), "wcs": cutout["wcs"],
             "sky_mode": sky_mode, "sky_swing": float(sky_swing)}
+
+
+def _difference_image(t, cube, inside, outside, t0):
+    """Out-of-transit minus in-transit image, with a linear trend per pixel fitted to the out-of-transit frames."""
+    n_out = int(outside.sum())
+    a = np.c_[np.ones(n_out), t[outside] - t0]
+    flat = cube[outside].reshape(n_out, -1)
+    good = np.all(np.isfinite(flat), axis=0)
+    coef = np.full((2, flat.shape[1]), np.nan)
+    coef[:, good] = np.linalg.lstsq(a, flat[:, good], rcond=None)[0]
+    model = (np.c_[np.ones(int(inside.sum())), t[inside] - t0] @ coef).reshape(int(inside.sum()), *cube.shape[1:])
+    return np.nanmean(model - cube[inside], axis=0)
+
+
+def _gauss_centroid(image, guess, radius=4.0):
+    """Sub-pixel centroid of an image near ``guess``: 2-D Gaussian plus constant fitted within ``radius`` pixels."""
+    from scipy.optimize import curve_fit
+    ny, nx = image.shape
+    yy, xx = np.mgrid[:ny, :nx]
+    sel = (np.hypot(xx - guess[0], yy - guess[1]) < radius) & np.isfinite(image)
+    x, y, z = xx[sel].astype(float), yy[sel].astype(float), image[sel]
+    k = int(np.argmax(z))
+
+    def model(xy, amp, x0, y0, sigma, c):
+        return amp * np.exp(-((xy[0] - x0) ** 2 + (xy[1] - y0) ** 2) / (2 * sigma ** 2)) + c
+    p, _ = curve_fit(model, (x, y), z, p0=[z[k] - np.median(z), x[k], y[k], 0.8, np.median(z)],
+                     bounds=([0, guess[0] - radius, guess[1] - radius, 0.3, -np.inf],
+                             [np.inf, guess[0] + radius, guess[1] + radius, 3.0, np.inf]), maxfev=5000)
+    return float(p[1]), float(p[2])
+
+
+def difference_centroid(t, cube, inside, outside, t0, target, n_boot=60, seed=1):
+    """Where the dimming is: centroid of the difference image against the catalogue position of the target.
+
+    The out-of-transit centroid is not the reference: a brighter neighbour pulls it away from the target, while the
+    dimming of an on-target transit is centred on the target itself.
+
+    :return: dict with the dip centroid, the out-of-transit centroid and the target position (pixels), the offset from
+        the target (pixels), the statistical error of the dip centroid (bootstrap of the in- and out-of-transit frames)
+        and the S/N of the dimming in the difference image (sum within 2 pixels of the dip centroid over its bootstrap
+        error); the significance is computed by the caller with a systematic floor; ``None`` if the fit fails
+    """
+    diff = _difference_image(t, cube, inside, outside, t0)
+    oot = np.nanmean(cube[outside], axis=0)
+    ox, oy = _gauss_centroid(oot, target)
+    dx, dy = _gauss_centroid(diff, target)
+    rng = np.random.default_rng(seed)
+    i_in, i_out = np.flatnonzero(inside), np.flatnonzero(outside)
+    boots, sums = [], []
+    ny, nx = diff.shape
+    yy, xx = np.mgrid[:ny, :nx]
+    near = np.hypot(xx - dx, yy - dy) < 2
+    for _ in range(n_boot):
+        bi = np.zeros_like(inside); bo = np.zeros_like(outside)
+        sel_in, sel_out = rng.choice(i_in, len(i_in)), rng.choice(i_out, len(i_out))
+        tt = np.r_[t[sel_in], t[sel_out]]
+        cc = np.concatenate([cube[sel_in], cube[sel_out]])
+        m_in = np.r_[np.ones(len(sel_in), bool), np.zeros(len(sel_out), bool)]
+        d = _difference_image(tt, cc, m_in, ~m_in, t0)
+        sums.append(np.nansum(d[near]))
+        try:
+            boots.append(_gauss_centroid(d, target))
+        except Exception:
+            continue
+    boots = np.array(boots)
+    offset = float(np.hypot(dx - target[0], dy - target[1]))
+    # statistical error of the dip centroid: rms of the bootstrap positions (radial, both axes)
+    err = float(np.hypot(*np.nanstd(boots, axis=0))) if len(boots) >= 10 else np.nan
+    snr = float(np.nansum(diff[near]) / np.nanstd(sums)) if len(sums) > 2 and np.nanstd(sums) > 0 else np.nan
+    # a transit only removes light, so the difference image is positive around the dip; a strong negative lobe next to
+    # it means the image moved between the in- and out-of-transit frames and the centroid is not reliable
+    around = np.hypot(xx - dx, yy - dy) < 3
+    peak = np.nanmax(diff[around]) if around.any() else np.nan
+    dipole = float(max(0.0, -np.nanmin(diff[around])) / peak) if _finite(peak) and peak > 0 else np.nan
+    return {"dipole": dipole, "x": dx, "y": dy, "oot_x": ox, "oot_y": oy, "target_x": float(target[0]), "target_y": float(target[1]),
+            "offset_px": offset, "offset_err_px": err, "offset_oot_px": float(np.hypot(dx - ox, dy - oy)), "snr": snr}
+
+
+def _closest_star(location, neighbours, wcs, star):
+    """(name, Tmag, distance in pixels) of the catalogued star closest to the difference centroid."""
+    best = ("target", star.tmag, float(np.hypot(location["x"] - location["target_x"], location["y"] - location["target_y"])))
+    if neighbours is None or wcs is None:
+        return best
+    for _, n in neighbours.iterrows():
+        try:
+            x, y = wcs.all_world2pix(n["ra"], n["dec"], 0)
+        except Exception:
+            continue
+        d = float(np.hypot(location["x"] - x, location["y"] - y))
+        if d < best[2] and n.get("sep_px", 1) > 0.3:
+            best = (f"TIC {int(n['ID'])}" if "ID" in n and _finite(n["ID"]) else "neighbour", n.get("Tmag", np.nan), d)
+    return best
 
 
 # ---------------------------------------------------------------------------------------------- warnings
@@ -679,9 +781,7 @@ def _chip_neighbours(star, neighbours, limits):
 def _chip_ffi(analysis):
     if analysis is None or not _finite(analysis.get("depth")):
         return Chip("FFI photometry", "-", GREY)
-    return Chip("FFI photometry", f"{1e3 * analysis['depth']:.2f} ppt",
-                BAD if analysis["peak_offset_px"] > 1.5 else OK,
-                f"dimming {analysis['peak_offset_px']:.1f} px off star")
+    return Chip("FFI photometry", f"{1e3 * analysis['depth']:.2f} ppt", OK, "own aperture photometry")
 
 
 def _chip_ffi_depth(analysis, event):
@@ -704,6 +804,35 @@ def _chip_ffi_depth(analysis, event):
     chip.value += f" ({100 * ratio:.0f}%)"
     chip.short = f"{100 * ratio:.0f}%"
     return chip
+
+
+def _chip_location(analysis, neighbours, star, limits):
+    title = "Dip location"
+    loc = analysis.get("location") if analysis else None
+    if loc is None or not _finite(loc["offset_px"]):
+        return Chip(title, "-", GREY, "difference image not fitted", "-")
+    off, snr = loc["offset_px"], loc["snr"]
+    err = float(np.hypot(loc["offset_err_px"], limits["diff_sys_px"])) if _finite(loc["offset_err_px"]) else np.nan
+    sig = off / err if _finite(err) and err > 0 else np.nan
+    loc["sigma"], loc["err_total_px"] = sig, err
+    name, tmag, dist = _closest_star(loc, neighbours, analysis.get("wcs"), star)
+    value = f"{off:.2f}±{err:.2f} px from star"
+    note = (f"{sig:.0f}σ · " if _finite(sig) else "") + ("on target" if name == "target" else
+                                                     f"{name.replace('TIC ', '')} T{tmag:.1f}")
+    if _finite(snr) and snr < limits["diff_min_snr"]:
+        return Chip(title, value, GREY, f"dimming S/N {snr:.1f}: not decisive", "weak")
+    dipole = loc.get("dipole", np.nan)
+    if _finite(dipole) and dipole >= limits["diff_dipole"]:
+        return Chip(title, value, GOLD, f"image moved (negative lobe {dipole:.0%}): check by eye", "image moved")
+    significant = _finite(sig) and sig >= limits["diff_sigma"]
+    if significant and off >= limits["diff_offset_px"]:
+        color = BAD
+    elif (significant and off >= limits["diff_offset_px_soft"]) or (name != "target" and significant):
+        color = GOLD
+    else:
+        color = OK
+    short = "on target" if color == OK else (f"off {off:.1f} px" + ("" if name == "target" else f" ({name})"))
+    return Chip(title, value, color, note, short)
 
 
 def _chip_catalogues(matches):
@@ -730,7 +859,8 @@ def build_chips(event, star, frame, check, objects, neighbours, analysis, matche
     return [_chip_snr(event, limits), _chip_shape(event, limits), _chip_gap(event, frame, limits),
             _chip_background(event, check, limits), _chip_centroid(event, limits, frame), _chip_motion(event, limits, frame),
             _chip_asteroids(star, objects, limits, track), _chip_neighbours(star, neighbours, limits),
-            _chip_ffi_depth(analysis, event), _chip_catalogues(matches), _chip_periods(scan)]
+            _chip_ffi_depth(analysis, event), _chip_location(analysis, neighbours, star, limits),
+            _chip_catalogues(matches), _chip_periods(scan)]
 
 
 # ---------------------------------------------------------------------------------------------- drawing
@@ -894,7 +1024,10 @@ def _draw_image(ax, analysis, kind, star, neighbours, objects_track):
     ax.contour(analysis["aperture"].astype(float), [0.5], colors=[BAD], linewidths=.8)
     ax.plot(analysis["cx"], analysis["cy"], "+", color=BAD, ms=9, mew=1.2)
     wcs = analysis["wcs"]
-    if neighbours is not None and kind == "mean":
+    loc = analysis.get("location")
+    if kind == "difference" and loc is not None:
+        ax.plot(loc["x"], loc["y"], "x", color="#16a34a", ms=9, mew=1.8)
+    if neighbours is not None:
         for _, n in neighbours.iterrows():
             try:
                 x, y = wcs.all_world2pix(n["ra"], n["dec"], 0)
@@ -1020,8 +1153,8 @@ def draw_sheet(inputs, limits=None, page_note=None):
                ["x", "y"], "px")
         _panel(fig, [.03, .04, .15, .19], "FFI mean image", _draw_image, i.analysis, "mean", star, i.neighbours,
                i.track)
-        _panel(fig, [.19, .04, .15, .19], "Out minus in transit", _draw_image, i.analysis, "difference", star, None,
-               i.track)
+        _panel(fig, [.19, .04, .15, .19], "Out minus in (x: dip)", _draw_image, i.analysis,
+               "difference", star, i.neighbours, i.track)
         _panel(fig, [.38, .06, .25, .17], "Own FFI photometry", _draw_ffi_curve, i.analysis, event)
         _panel(fig, [.70, .16, .27, .035], "Periods allowed by the other epochs", _draw_periods, i.scan, event)
         fig.text(.97, .012, "green: nothing to report · amber: look at it · red: false-positive signature · grey: not "

@@ -190,3 +190,48 @@ def test_centroid_and_pointing_are_measured_by_the_sheet_when_missing():
     jitter.loc[inside, "motion_x"] = 1.0
     jitter["flux"] = 1 - DEPTH * jitter["motion_x"] + np.random.default_rng(5).normal(0, 5e-4, len(jitter))
     assert sts._chip_motion(_event(motion_depth_fraction=np.nan), sts.LIMITS, jitter).color == BAD
+
+
+def _cube_with_dip(dip_x, dip_y, depth=0.05, n=400, size=15, seed=2):
+    rng = np.random.default_rng(seed)
+    t = np.linspace(T0 - 0.6, T0 + 0.6, n)
+    yy, xx = np.mgrid[:size, :size]
+    psf = lambda x0, y0, f: f * np.exp(-((xx - x0) ** 2 + (yy - y0) ** 2) / (2 * 0.9 ** 2))
+    target = psf(7.0, 7.0, 5000.0)
+    other = psf(dip_x, dip_y, 400.0) if (dip_x, dip_y) != (7.0, 7.0) else 0 * target
+    in_transit = np.abs(t - T0) < DUR_H / 48
+    cube = []
+    for k in range(n):
+        frame = target + other + 50.0
+        if in_transit[k]:
+            frame = frame - (depth * (other if np.any(other) else target))
+        cube.append(frame + rng.normal(0, 3.0, (size, size)))
+
+    class Wcs:
+        def all_world2pix(self, ra, dec, origin):
+            return (7.0, 7.0) if np.isclose(ra, 1.0) else (dip_x, dip_y)
+    return {"time": t, "flux": np.array(cube), "quality": np.zeros(n, int), "wcs": Wcs()}
+
+
+def test_dip_location_is_green_on_target_and_red_on_a_neighbour():
+    star = Star(ra=1.0, dec=1.0, tmag=10.0)
+    on = sts.cutout_analysis(_cube_with_dip(7.0, 7.0, depth=0.004), _event(), star)
+    assert on["location"]["offset_px"] < 0.1
+    assert sts._chip_location(on, None, star, sts.LIMITS).color == OK
+    neighbours = pd.DataFrame({"ID": [1, 2], "ra": [1.0, 2.0], "dec": [1.0, 2.0], "Tmag": [10.0, 13.0],
+                               "sep_px": [0.0, 1.5]})
+    off = sts.cutout_analysis(_cube_with_dip(8.5, 7.0, depth=0.15), _event(), star)
+    chip = sts._chip_location(off, neighbours, star, sts.LIMITS)
+    assert abs(off["location"]["x"] - 8.5) < 0.2 and off["location"]["sigma"] > 3
+    assert chip.color == BAD and "2 T13.0" in chip.note
+
+
+def test_dip_location_uses_the_target_position_not_a_centroid_pulled_by_a_brighter_neighbour():
+    cut = _cube_with_dip(7.0, 7.0, depth=0.004)
+    size = cut["flux"].shape[1]
+    yy, xx = np.mgrid[:size, :size]
+    cut["flux"] = cut["flux"] + 20000.0 * np.exp(-((xx - 8.2) ** 2 + (yy - 7.0) ** 2) / (2 * 0.9 ** 2))
+    star = Star(ra=1.0, dec=1.0, tmag=10.0)
+    res = sts.cutout_analysis(cut, _event(), star)
+    assert res["location"]["offset_oot_px"] > 0.5          # the out-of-transit centroid is pulled to the neighbour
+    assert sts._chip_location(res, None, star, sts.LIMITS).color == OK
