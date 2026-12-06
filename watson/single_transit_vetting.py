@@ -525,7 +525,9 @@ def cutout_analysis(cutout, event, star):
     # by more than the transit (scattered light), the per-frame sky is the lesser evil.
     star_flux = np.nanmedian(np.nansum(cube[outside][:, aperture], axis=1)) - aperture.sum() * np.nanmedian(
         background[outside])
-    sky_swing = aperture.sum() * np.subtract(*np.nanpercentile(background[near], [95, 5])) / max(star_flux, 1e-9)
+    # swing of the sky trend (bins of a third of the duration), not of the noise of the per-frame estimate
+    tb, sb = _binned(t[near], background[near], max(d / 3, 1.5 * np.nanmedian(np.diff(t))))
+    sky_swing = aperture.sum() * (np.nanmax(sb) - np.nanmin(sb)) / max(star_flux, 1e-9) if len(sb) >= 3 else 0.0
     sky_mode = "constant" if sky_swing < event.depth_ppt / 1e3 else "per frame"
     sky_level = np.nanmedian(background[outside]) if sky_mode == "constant" else background
     flux = np.nansum(cube[:, aperture], axis=1) - aperture.sum() * sky_level
@@ -606,7 +608,7 @@ def _chip_background(event, check, limits):
     in_window = lo < fraction < hi
     if in_window and (clear or raw_kills):
         color = BAD
-    elif in_window or clear or raw_kills:
+    elif in_window or (clear and fraction > 0) or raw_kills:
         color = GOLD
     else:
         color = OK
