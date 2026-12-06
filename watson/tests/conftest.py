@@ -5,7 +5,9 @@ import sys
 
 def _setup_logging():
     log_dir = os.environ.get("PYTEST_LOG_DIR", os.path.dirname(__file__))
-    log_file = os.path.join(log_dir, "pytest_output.log")
+    # One file per xdist worker: they all opened the same one for writing and truncated each other's log.
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    log_file = os.path.join(log_dir, f"pytest_output-{worker}.log" if worker else "pytest_output.log")
 
     fmt = logging.Formatter(
         "%(asctime)s [%(levelname)-8s] %(name)s %(filename)s:%(lineno)d %(message)s",

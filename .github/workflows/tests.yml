@@ -18,10 +18,7 @@ jobs:
         py:
           - "3.11"
         toxenv:
-          - "py311"
-#        exclude:
-#          - py: "3.10"
-#            toxenv: "py39"
+          - "py311-gha"
     steps:
       - name: Setup python for test ${{ matrix.py }}
         uses: actions/setup-python@v5
@@ -30,13 +27,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: Install the system tools that WATSON needs
+        run: sudo apt-get update && sudo apt-get install -y gcc poppler-utils
       - name: Install tox
         run: python -m pip install tox
       - name: Run test suite
+        # offline, not slow, in parallel, then the timings alone (tox.ini). The count of tests that ran is in the log:
+        # a green job that ran none is a failure of this file, it happened.
         run: tox -vv -e "${{ matrix.toxenv }}"
       - name: Upload test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-logs-${{ matrix.py }}
-          path: watson/tests/pytest_output.log
+          path: watson/tests/pytest_output*.log
+
+  package:
+    name: the built package installs and imports
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install the system tools that WATSON needs
+        run: sudo apt-get update && sudo apt-get install -y gcc poppler-utils
+      - name: Build, install in a clean environment and check
+        run: bash tools/verify_package.sh python

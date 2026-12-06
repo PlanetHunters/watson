@@ -2,6 +2,17 @@
 
 > Agent-facing guide for the `watson` (dearwatson) project.
 
+## Read the `docs/` folder first
+
+The `docs/` folder says how the project is meant to be worked on. Before anything beyond a trivial edit, read what applies, and
+update it in the same change when you change what it describes:
+
+| When you... | Read |
+|---|---|
+| write, change, run or fix tests; decide where a check belongs; touch the CI or `release.sh` | `docs/TESTING.md`: the types of test and their conditions, what runs at each stage of the life of a change (pull request, merge, night, release, after the release), the network policy, what a test may do |
+| change what `Watson(...)`, `vetting(...)` or a report takes or writes | the README, this file, `docs/source/` and `docs/AGENTS_USER.md` (the guide that people copy as their `AGENTS.md`); `test_docs_smoke.py` fails when a document passes an argument that the call does not have |
+| change a dependency or its pin | the dependency chain in the release section of `AGENTS.md` of the `ph/` folder; SHERLOCK's pin follows |
+
 ## Before Making Changes
 
 Always understand the user's question or command fully before writing any code. If there is any ambiguity or doubt about what to change, ask clarifying questions. Only make edits when the action is clear and unambiguous. Do not assume intent — confirm it.
@@ -91,7 +102,7 @@ watson.vetting(
 ### Prerequisites
 
 - Python `>= 3.11`
-- `conda` (tox-conda is used for tests)
+- `conda` (only for `release.sh`, which installs `tox-conda`; the tests and the CI use plain virtualenvs)
 - OS build tools: `build-essential`, `libssl-dev`, `gfortran`, `gcc`
 
 ### Conda Environment Setup
@@ -115,18 +126,29 @@ pip install -e .
 ### Run Tests (tox — recommended)
 
 ```bash
-tox
+tox -e py311-gha        # what the pull request CI runs: offline, not slow, in parallel, then the timings alone
+tox -e py311-local      # the tests of MAST and TRILEGAL (network) and the slow ones: the release runs it
+tox -e py311-nightly    # the network tests with retries and the slow ones: the night runs it
 ```
 
-- Uses `tox-conda` to provision a Python 3.11 environment.
-- Installs `pytest`, `pytest-forked`, `pytest-xdist`, `numpy==2.1.1`, `Cython`, `setuptools<71`.
-- Command: `pytest --forked -n 1 -v -x watson/tests/`
+- The test types and conditions (`unit`, `integration`, `e2e`, `smoke`, `regression`, `perf`; `network`, `slow`) are markers declared in
+  `pytest.ini`; a test with no type is a `unit`. `docs/TESTING.md` says what each one means and what runs when.
+- `tox.ini` no longer requires `tox-conda`: the CI runner has no conda, and with it no test ran (the job was green after 20 s).
+  `release.sh` installs `tox-conda` itself, so the release builds its environments with conda; elsewhere tox builds virtualenvs.
+- `WATSON_TEST_WORKERS` sets the workers (2 by default); `WATSON_TEST_NETWORK_DELAY` the seconds between network tests (2).
+- Check the number of tests that a CI run executed, not its colour.
 
 ### Run Tests (pytest directly)
 
 ```bash
-pytest --forked -n 1 -v -x watson/tests/
+pytest -m "not network and not slow and not perf" watson/tests    # the fast offline tier
+pytest -m "perf and not network" watson/tests                       # the timings, alone
+pytest -m network watson/tests                                      # MAST, TRILEGAL, the WATSON-NET weights
+pytest -x watson/tests/test_fov_pixels.py                           # the loop of one developer: -x is for this
 ```
+
+The gate does not use `-x` (it reports everything that fails) and no longer uses `--forked` (it is not needed and it forced
+`pytest<9`, which `pytest-forked` still requires).
 
 ## Execution Recipes
 
@@ -153,7 +175,8 @@ watson.vetting(
     a_rstar=9,
     ra=124.531756290083,
     dec=-68.3129998725044,
-    cadence=120,
+    cadence=[120],
+    author=['SPOC'],
     cpus=os.cpu_count() // 2,
     clean=True
 )
@@ -163,10 +186,12 @@ watson.vetting(
 
 ### Release testing requirement
 
-Watson releases must run both the deterministic unit tests and the marked
-integration tests. The integration tests exercise MAST/TRILEGAL/TPF downloads,
-TRICERATOPS, FOV generation, and PDF report creation, so the release host must
-have network access and the Poppler `pdfinfo`/`pdftoppm` tools installed.
+Watson releases must run both the offline tests (`py311-gha`) and the tests that need the services (`py311-local`: the
+`network` and `slow` ones). Those exercise MAST/TRILEGAL/TPF downloads, the WATSON-NET weights, TRICERATOPS, FOV generation and
+PDF report creation, so the release host must have network access and the Poppler `pdfinfo`/`pdftoppm` tools installed. A
+service that cannot be reached skips its tests with the reason in the report: read the skips, a skip is not a pass. After the tests,
+`release.sh` builds the package and checks it in a clean environment (`tools/verify_package.sh`); after the release,
+`tools/verify_release.sh VERSION` checks the published one.
 
 Use the mandatory command:
 
@@ -187,9 +212,9 @@ jupyter notebook TOI-175-vetting.ipynb
 
 ```bash
 cd /path/to/watson
-tox
-# or directly:
-pytest --forked -n 1 -v -x watson/tests/
+tox -e py311-gha                              # the pull request gate; docs/TESTING.md has the other stages
+# or directly, the loop of one developer:
+pytest -x watson/tests/
 ```
 
 ## Pools and threads

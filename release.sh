@@ -54,7 +54,8 @@ rm -rf dist* .tox .pytest_cache build watson-reqs *egg-info
 "${CONDA_EXE}" env remove -n watson-reqs -y 2>/dev/null || true
 if [[ "${run_tests}" == true ]]; then
   "${CONDA_BASE}/bin/python" -m pip install -q tox-conda
-  if "${CONDA_BASE}/bin/python" -m tox -r > tests.log; then
+  # py311-gha: the offline tests of the pull request gate, in parallel, and the timings alone (tox.ini, docs/TESTING.md)
+  if "${CONDA_BASE}/bin/python" -m tox -r -e py311-gha > tests.log; then
     tests_results=$(grep "congratulations" tests.log || true)
     if [[ -z "${tests_results}" ]]; then
       echo "Tests failed; release aborted." >&2
@@ -69,8 +70,9 @@ if [[ "${run_tests}" == true ]]; then
       echo "Integration tests require pdfinfo (install poppler-utils)." >&2
       exit 1
     fi
-    if ! MPLBACKEND=Agg CUDA_VISIBLE_DEVICES=-1 \
-      "${PWD}/.tox/py311/bin/python" -m pytest -s --forked -n 1 -v -x -m integration watson/tests/ > integration-tests.log; then
+    # py311-local: the tests of MAST and TRILEGAL (network) and the slow ones. A service that cannot be reached skips its
+    # tests with the reason in the report (-ra): read the skips before you publish, a skip is not a pass.
+    if ! "${CONDA_BASE}/bin/python" -m tox -e py311-local > integration-tests.log; then
       echo "Integration tests failed; release aborted." >&2
       exit 1
     fi
@@ -82,6 +84,13 @@ fi
 "${CONDA_EXE}" create --override-channels -c conda-forge -n watson-reqs python=3.11 -y
 RELEASE_PYTHON="${CONDA_BASE}/envs/watson-reqs/bin/python"
 "${RELEASE_PYTHON}" -m pip install -U pip setuptools numpy==2.1.1
+if [[ "${run_tests}" == true && -f tools/verify_package.sh ]]; then
+  # the built package, installed in a clean virtual environment, must carry its data and import its modules
+  if ! bash tools/verify_package.sh "${RELEASE_PYTHON}"; then
+    echo "The built package failed its check; release aborted." >&2
+    exit 1
+  fi
+fi
 sed -i '6s/.*/version = "'${git_tag}'"/' setup.py
 sed -i '1s/.*/__version__ = "'${git_tag}'"/' watson/__init__.py
 "${RELEASE_PYTHON}" -m pip install .

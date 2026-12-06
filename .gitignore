@@ -8,3 +8,6 @@
 /docs/build/
 /docs/source/_autosummary/
 **/.ipynb_checkpoints/
+
+# test logs of the xdist workers
+watson/tests/pytest_output*.log

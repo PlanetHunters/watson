@@ -182,6 +182,7 @@ def _figure_of(tmp_path, n_time):
     return lambda: Watson.plot_tpf(tpf, 1, aperture, str(tmp_path))
 
 
+@pytest.mark.perf
 def test_the_figure_costs_less_than_a_subplot_per_pixel(tmp_path):
     """
     No limit in seconds, which would be a statement about the machine that runs the test. The figure is compared with
@@ -200,6 +201,7 @@ def test_the_figure_costs_less_than_a_subplot_per_pixel(tmp_path):
     assert figure_time < 0.7 * grid_time, f"the figure takes {figure_time:.2f} s, the empty grid of axes {grid_time:.2f} s"
 
 
+@pytest.mark.perf
 def test_ten_times_the_cadences_do_not_cost_ten_times_more(tmp_path):
     """The cadences are binned before they are drawn: the cost is the one of the figure and not of the data."""
     small = _best_of(_figure_of(tmp_path, 1200))
