@@ -284,35 +284,45 @@ class Watson:
         #                                        None, KicStarCatalog() if 'KIC' in id else TicStarCatalog(),
         #                                        self.data_dir))
         try:
-            if sectors is not None:
-                DvrPreparer().retrieve(id, sectors, self.data_dir)
+            def run_triceratops():
+                try:
+                    self.execute_triceratops(cpus, self.data_dir, id, sectors,
+                                             lc_file if triceratops_curve_file is None else triceratops_curve_file,
+                                             depth, period, t0, duration, rp_rstar, a_rstar, triceratops_bins,
+                                             triceratops_scenarios, triceratops_sigma_mode,
+                                             triceratops_contrast_curve_file, triceratops_additional_stars_file,
+                                             transits_mask=transits_mask,
+                                             star_file=star_file,
+                                             ignore_ebs=triceratops_ignore_ebs,
+                                             resolved_companion=triceratops_resolved_companion,
+                                             ignore_background_stars=triceratops_ignore_background_stars,
+                                             external_lc_files=triceratops_external_lc_files,
+                                             filt_lcs=triceratops_filt_lcs)
+                except Exception as e:
+                    traceback.print_exc()
+            # The validation (TRILEGAL web service, simulations) and the plots and networks of the rest of the
+            # vetting do not need each other until the report. They run at the same time: the validation in a
+            # process of its own, which writes only to its own directory.
+            triceratops_process = Watson.__start_in_process(run_triceratops)
             try:
-                self.execute_triceratops(cpus, self.data_dir, id, sectors,
-                                         lc_file if triceratops_curve_file is None else triceratops_curve_file, depth,
-                                         period, t0, duration, rp_rstar, a_rstar, triceratops_bins,
-                                         triceratops_scenarios, triceratops_sigma_mode,
-                                         triceratops_contrast_curve_file, triceratops_additional_stars_file,
-                                          transits_mask=transits_mask,
-                                          star_file=star_file,
-                                          ignore_ebs=triceratops_ignore_ebs, resolved_companion=triceratops_resolved_companion,
-                                          ignore_background_stars=triceratops_ignore_background_stars,
-                                          external_lc_files=triceratops_external_lc_files,
-                                          filt_lcs=triceratops_filt_lcs)
-            except Exception as e:
-                traceback.print_exc()
-            transits_list_t0s, summary_list_t0s_indexes = self.__process(id, period, t0, duration, depth, depth_err, rp_rstar, a_rstar,
-                                                                 cpus, lc_file, lc_data_file, tpfs_dir,
-                                                                 apertures_file, create_fov_plots, cadence_fov, ra,
-                                                                 dec, transits_list, transits_mask, sectors,
-                                                                 star_file=star_file, iatson_enabled=iatson_enabled,
-                                                                 iatson_inputs_save=iatson_inputs_save,
-                                                                 gpt_enabled=gpt_enabled, gpt_api_key=gpt_api_key,
-                                                                         only_summary=only_summary,
-                                                                         bootstrap_scenarios=bootstrap_scenarios,
-                                                                         main_fit_dir=main_fit_dir,
-                                                                         odd_fit_dir=odd_fit_dir,
-                                                                         even_fit_dir=even_fit_dir,
-                                                                         legacy_report=legacy_report)
+                if sectors is not None:
+                    DvrPreparer().retrieve(id, sectors, self.data_dir)
+                transits_list_t0s, summary_list_t0s_indexes = self.__process(id, period, t0, duration, depth, depth_err, rp_rstar, a_rstar,
+                                                                     cpus, lc_file, lc_data_file, tpfs_dir,
+                                                                     apertures_file, create_fov_plots, cadence_fov, ra,
+                                                                     dec, transits_list, transits_mask, sectors,
+                                                                     star_file=star_file, iatson_enabled=iatson_enabled,
+                                                                     iatson_inputs_save=iatson_inputs_save,
+                                                                     gpt_enabled=gpt_enabled, gpt_api_key=gpt_api_key,
+                                                                             only_summary=only_summary,
+                                                                             bootstrap_scenarios=bootstrap_scenarios,
+                                                                             main_fit_dir=main_fit_dir,
+                                                                             odd_fit_dir=odd_fit_dir,
+                                                                             even_fit_dir=even_fit_dir,
+                                                                             legacy_report=legacy_report)
+            finally:
+                if triceratops_process is not None:
+                    triceratops_process.join()
             Watson.compute_bayesian_fpp(self.data_dir)
             if legacy_report or not self.__landscape_report(id, ra, dec, t0, period, duration, depth, transits_list,
                                                             v, j, h, k, lc_file, lc_data_file, tpfs_dir,
@@ -399,6 +409,19 @@ class Watson:
         }).to_csv(data_dir + '/triceratops/bayesian_fpp.csv', index=False)
         logging.info("Bayesian combined FPP: %.4f, NFPP: %.4f (nn_score=%.4f)",
                      combined_fpp, combined_nfpp, nn_score)
+
+    @staticmethod
+    def __start_in_process(function):
+        """
+        Runs the function in a forked process and returns it, to be joined. Where there is no fork the function runs
+        here and now and None is returned, so the caller does the same in both cases.
+        """
+        if 'fork' not in multiprocessing.get_all_start_methods():
+            function()
+            return None
+        process = multiprocessing.get_context('fork').Process(target=function)
+        process.start()
+        return process
 
     @staticmethod
     def __fetch_trilegal_once(target):
