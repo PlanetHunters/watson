@@ -11,3 +11,8 @@
 
 # test logs of the xdist workers
 watson/tests/pytest_output*.log
+
+# what the tests write into the repository (open item of docs/TESTING.md: they should work in tmp_path)
+*_TRILEGAL.csv
+watson/tests/vetting_test/iatson/
+watson/tests/vetting_report_test/*_transits_validation_report*.pdf
