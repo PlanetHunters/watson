@@ -16,6 +16,13 @@ Every panel and every online query (TESScut, SkyBoT, TIC, ExoFOP) is optional an
 drawn says so and the sheet is still written, and ``single_transit_sheet`` never raises (it returns ``None`` on a
 complete failure), so it can be called from a pipeline without risk. The file is written atomically.
 
+Three layers, so that a host pipeline can build its own report with these pages:
+
+- ``prepare_sheet(event, frame, ...) -> SheetInputs``: all the computations and online queries of one event;
+- ``draw_sheet(inputs) -> matplotlib Figure``: one landscape page, no I/O (add it to any ``PdfPages``);
+- ``single_transit_sheet`` (one event, PDF or PNG) and ``single_transit_report`` (a summary page plus one sheet
+  per event in a single PDF, e.g. every MORIARTY event of a SHERLOCK run that passes the vetting).
+
 Input light curve: a ``pandas.DataFrame`` with ``time`` (BTJD) and ``flux`` (normalized), and optionally
 ``sap_flux``, ``sap_bkg`` (e-/s, summed over the aperture, as in the SPOC files), ``centroid_x``, ``centroid_y``,
 ``motion_x``, ``motion_y`` and ``sector``. ``frame_from_lightkurve`` builds it from ``lightkurve`` objects.
@@ -218,6 +225,56 @@ def background_check(frame, event):
         else np.nan
     return {"sap_depth": sap_depth, "raw_depth": raw_depth, "rise": rise,
             "fraction": rise / sap_depth if _finite(sap_depth) and sap_depth > 0 else np.nan}
+
+
+def centroid_check(frame, event):
+    """Centroid shift during the event against a linear baseline, when the pipeline did not provide ``centroid_p``.
+
+    The scatter is that of duration-long bins out of the event (it includes red noise); returns the smaller
+    two-sided p of the two axes and the shifts in pixels.
+    """
+    from scipy.special import erfc
+    w = _window(frame, event.t0, 4 * event.duration_h / 24)
+    d = event.duration_h / 24
+    result = {}
+    for column in ("centroid_x", "centroid_y"):
+        if column not in w.columns or np.isfinite(w[column]).sum() < 20:
+            continue
+        t, y = w["time"].to_numpy(), w[column].to_numpy()
+        good = np.isfinite(y)
+        t, y = t[good], y[good]
+        inside, outside = np.abs(t - event.t0) < 0.4 * d, np.abs(t - event.t0) > 0.8 * d
+        if inside.sum() < 3 or outside.sum() < 10:
+            continue
+        fit = np.polyfit(t[outside] - event.t0, y[outside], 1)
+        residual = y - np.polyval(fit, t - event.t0)
+        shift = np.mean(residual[inside])
+        edges = np.arange(t.min(), t.max() + 0.8 * d, 0.8 * d)
+        bins = [residual[outside & (t >= a) & (t < a + 0.8 * d)] for a in edges]
+        means = [np.mean(b) for b in bins if len(b) >= 3]
+        sigma = np.std(means) if len(means) >= 3 else np.std(residual[outside]) / np.sqrt(inside.sum())
+        result[column] = (shift, float(erfc(abs(shift) / max(sigma, 1e-12) / np.sqrt(2))))
+    if not result:
+        return None
+    return {"p": min(v[1] for v in result.values()), "shifts": {k: v[0] for k, v in result.items()}}
+
+
+def pointing_check(frame, event):
+    """Fraction of the depth left when the pointing series are added as regressors (box + linear baseline)."""
+    w = _window(frame, event.t0, 4 * event.duration_h / 24)
+    if not {"motion_x", "motion_y"} <= set(w.columns):
+        return None
+    w = w.dropna(subset=["flux", "motion_x", "motion_y"])
+    if len(w) < 30:
+        return None
+    x = (w["time"].to_numpy() - event.t0) * 24
+    box = (np.abs(x) < event.duration_h / 2).astype(float)
+    base = np.column_stack([np.ones(len(x)), x])
+    motion = np.column_stack([w["motion_x"] - w["motion_x"].mean(), w["motion_y"] - w["motion_y"].mean()])
+    y = w["flux"].to_numpy()
+    plain = np.linalg.lstsq(np.column_stack([base, -box]), y, rcond=None)[0][-1]
+    with_motion = np.linalg.lstsq(np.column_stack([base, motion, -box]), y, rcond=None)[0][-1]
+    return with_motion / plain if plain > 0 else np.nan
 
 
 def alternative_models(time_h, flux, duration_h):
@@ -556,19 +613,26 @@ def _chip_background(event, check, limits):
     return Chip("Background", value, color, raw_note or "asteroids, scattered light")
 
 
-def _chip_centroid(event, limits):
-    if not _finite(event.centroid_p):
+def _chip_centroid(event, limits, frame=None):
+    p, note = event.centroid_p, "or a diluted aperture"
+    if not _finite(p) and frame is not None:
+        check = _try("centroid check", centroid_check, frame, event)
+        p, note = (check["p"], "measured by the sheet") if check else (np.nan, note)
+    if not _finite(p):
         return Chip("Centroids", "-", GREY)
-    color = GOLD if event.centroid_p < limits["centroid_p"] else OK
-    return Chip("Centroids", f"p {event.centroid_p:.2g}", color, "or a diluted aperture")
+    color = GOLD if p < limits["centroid_p"] else OK
+    return Chip("Centroids", f"p {p:.2g}", color, note)
 
 
-def _chip_motion(event, limits):
-    v = event.motion_depth_fraction
+def _chip_motion(event, limits, frame=None):
+    v, note = event.motion_depth_fraction, "after regression"
+    if not _finite(v) and frame is not None:
+        v = _try("pointing check", pointing_check, frame, event)
+        note = "measured by the sheet"
     if not _finite(v):
         return Chip("Pointing", "-", GREY)
     color = BAD if v < limits["motion_depth_fraction"] else (GOLD if v < 0.8 else OK)
-    return Chip("Pointing", f"{100 * v:.0f}% depth left", color, "after regression")
+    return Chip("Pointing", f"{100 * v:.0f}% depth left", color, note)
 
 
 def _chip_asteroids(star, objects, limits, track=None):
@@ -655,7 +719,7 @@ def _chip_periods(scan):
 
 def build_chips(event, star, frame, check, objects, neighbours, analysis, matches, scan, limits, track=None):
     return [_chip_snr(event, limits), _chip_shape(event, limits), _chip_gap(event, frame, limits),
-            _chip_background(event, check, limits), _chip_centroid(event, limits), _chip_motion(event, limits),
+            _chip_background(event, check, limits), _chip_centroid(event, limits, frame), _chip_motion(event, limits, frame),
             _chip_asteroids(star, objects, limits, track), _chip_neighbours(star, neighbours, limits),
             _chip_ffi_depth(analysis, event), _chip_catalogues(matches), _chip_periods(scan)]
 
@@ -904,41 +968,99 @@ def _text_block(fig, event, star, check, analysis, matches):
     fig.text(0.03, 0.795, "\n".join(lines), fontsize=6.3, color=INK, va="top", linespacing=1.4)
 
 
-def draw_sheet(event, frame, star, score=None, check=None, analysis=None, neighbours=None, objects=None,
-               objects_track=None, matches=None, scan=None, limits=None):
-    """The figure of the sheet from already computed inputs (no I/O)."""
+@dataclass
+class SheetInputs:
+    """Everything a page needs, computed once (``prepare_sheet``) and drawn without I/O (``draw_sheet``)."""
+    event: SingleTransitEvent
+    frame: pd.DataFrame
+    star: Star = field(default_factory=Star)
+    score: Optional[tuple] = None
+    check: Optional[dict] = None
+    analysis: Optional[dict] = None
+    neighbours: Optional[pd.DataFrame] = None
+    objects: Optional[pd.DataFrame] = None
+    track: Optional[dict] = None
+    matches: Optional[list] = None
+    scan: Optional[dict] = None
+
+
+def draw_sheet(inputs, limits=None, page_note=None):
+    """The ``Figure`` of one sheet from prepared inputs (no I/O). A host report (e.g. SHERLOCK) adds it as a page."""
     limits = {**LIMITS, **(limits or {})}
+    i = inputs
+    event, frame, star = i.event, i.frame, i.star
     with matplotlib.rc_context(report_style()):
         fig = Figure(figsize=PAGE_SIZE)
         fig.text(.03, .962, f"Single-transit vetting sheet · {event.object_id}", fontsize=12.5, fontweight="bold",
                  color=INK)
-        fig.text(.97, .962, f"t0 {event.t0:.3f} BTJD", fontsize=8, color=MUTED, ha="right")
+        fig.text(.97, .962, f"t0 {event.t0:.3f} BTJD" + (f" · {page_note}" if page_note else ""), fontsize=8,
+                 color=MUTED, ha="right")
         fig.add_artist(Line2D([.03, .97], [.93, .93], color=GRID, lw=.8))
-        chips = build_chips(event, star, frame, check, objects, neighbours, analysis, matches, scan, limits,
-                            objects_track)
-        draw_chips(fig, chips)
-        _text_block(fig, event, star, check, analysis, matches)
+        draw_chips(fig, chips_of(i, limits))
+        _text_block(fig, event, star, i.check, i.analysis, i.matches)
         _panel(fig, [.05, .56, .58, .14], "Segment (1-h bins)", _draw_segment, frame, event)
-        _panel(fig, [.70, .56, .27, .14], "Network score", _draw_score, score, event)
+        _panel(fig, [.70, .56, .27, .14], "Network score", _draw_score, i.score, event)
         _panel(fig, [.05, .30, .28, .19], "Event: box transit and non-transit alternatives", _draw_zoom, frame, event)
-        _panel(fig, [.38, .30, .25, .19], "Background added back", _draw_background_undo, frame, event, check)
+        _panel(fig, [.38, .30, .25, .19], "Background added back", _draw_background_undo, frame, event, i.check)
         _panel(fig, [.70, .445, .27, .045], "Background", _draw_background, frame, event)
         _panel(fig, [.70, .355, .27, .045], "Centroids", _draw_series, frame, event, ["centroid_x", "centroid_y"],
                ["column", "row"], "px")
         _panel(fig, [.70, .265, .27, .045], "Pointing", _draw_series, frame, event, ["motion_x", "motion_y"],
                ["x", "y"], "px")
-        _panel(fig, [.03, .04, .15, .19], "FFI mean image", _draw_image, analysis, "mean", star, neighbours,
-               objects_track)
-        _panel(fig, [.19, .04, .15, .19], "Out minus in transit", _draw_image, analysis, "difference", star, None,
-               objects_track)
-        _panel(fig, [.38, .06, .25, .17], "Own FFI photometry", _draw_ffi_curve, analysis, event)
-        _panel(fig, [.70, .16, .27, .035], "Periods allowed by the other epochs", _draw_periods, scan, event)
+        _panel(fig, [.03, .04, .15, .19], "FFI mean image", _draw_image, i.analysis, "mean", star, i.neighbours,
+               i.track)
+        _panel(fig, [.19, .04, .15, .19], "Out minus in transit", _draw_image, i.analysis, "difference", star, None,
+               i.track)
+        _panel(fig, [.38, .06, .25, .17], "Own FFI photometry", _draw_ffi_curve, i.analysis, event)
+        _panel(fig, [.70, .16, .27, .035], "Periods allowed by the other epochs", _draw_periods, i.scan, event)
         fig.text(.97, .012, "green: nothing to report · amber: look at it · red: false-positive signature · grey: not "
                  "measured · blue: information", fontsize=5.5, color=MUTED, ha="right")
     return fig
 
 
-# ---------------------------------------------------------------------------------------------- entry point
+def chips_of(inputs, limits=None):
+    limits = {**LIMITS, **(limits or {})}
+    i = inputs
+    return build_chips(i.event, i.star, i.frame, i.check, i.objects, i.neighbours, i.analysis, i.matches, i.scan,
+                       limits, i.track)
+
+
+# ---------------------------------------------------------------------------------------------- preparation
+def prepare_sheet(event, frame, star=None, score=None, online=True, cutout=None, neighbours=None,
+                  period_range=(1.0, 1000.0), timeout=30, cache_dir=None):
+    """Compute the inputs of one sheet. Never raises: what cannot be computed stays ``None``.
+
+    ``star`` and ``neighbours`` can be passed when already known (a report computes them once per star).
+    """
+    if not isinstance(event, SingleTransitEvent):
+        event = SingleTransitEvent.from_row(event)
+    frame = frame.sort_values("time").reset_index(drop=True)
+    star = star or Star()
+    if online:
+        _mast_timeout(timeout * 4)
+    if online and not _finite(star.ra):
+        star = _try("TIC star", query_star, event.object_id) or star
+    inputs = SheetInputs(event=event, frame=frame, star=star, score=score, neighbours=neighbours)
+    inputs.check = _try("background check", background_check, frame, event)
+    inputs.scan = _try("period scan", period_scan, frame, event, *period_range)
+    if online and _finite(star.ra):
+        if inputs.neighbours is None:
+            inputs.neighbours = _try("TIC neighbours", lambda: _with_separation(query_neighbours(star), star))
+        jd = event.t0 + BTJD_OFFSET
+        inputs.objects = _try("SkyBoT", lambda: _with_separation(query_skybot(star, jd, 0.06, timeout), star))
+        if inputs.objects is not None and len(inputs.objects):
+            inputs.track = _try("SkyBoT track", _tracks, star, inputs.objects, event, timeout)
+        inputs.matches = _try("ExoFOP", catalogue_matches, event.object_id, event, cache_dir, timeout)
+        if cutout is None:
+            sector = _sector_at(frame, event.t0)
+            if sector is not None:
+                cutout = _try("TESScut", query_cutout, star, sector)
+    if cutout is not None:
+        inputs.analysis = _try("cutout analysis", cutout_analysis, cutout, event, star)
+    return inputs
+
+
+# ---------------------------------------------------------------------------------------------- entry points
 def single_transit_sheet(event, frame, output_path, star=None, score=None, online=True, cutout=None,
                          period_range=(1.0, 1000.0), limits=None, timeout=30, cache_dir=None):
     """Compute and write the vetting sheet of one single-transit event (PDF or PNG by extension).
@@ -953,36 +1075,150 @@ def single_transit_sheet(event, frame, output_path, star=None, score=None, onlin
     :return: the written path, or ``None`` if nothing could be written
     """
     try:
-        if not isinstance(event, SingleTransitEvent):
-            event = SingleTransitEvent.from_row(event)
-        frame = frame.sort_values("time").reset_index(drop=True)
-        star = star or Star()
-        if online:
-            _mast_timeout(timeout * 4)
-        if online and not _finite(star.ra):
-            star = _try("TIC star", query_star, event.object_id) or star
-        check = _try("background check", background_check, frame, event)
-        scan = _try("period scan", period_scan, frame, event, *period_range)
-        neighbours = objects = track = matches = analysis = None
-        if online and _finite(star.ra):
-            neighbours = _try("TIC neighbours", lambda: _with_separation(query_neighbours(star), star))
-            jd = event.t0 + BTJD_OFFSET
-            objects = _try("SkyBoT", lambda: _with_separation(query_skybot(star, jd, 0.06, timeout), star))
-            if objects is not None and len(objects):
-                track = _try("SkyBoT track", _tracks, star, objects, event, timeout)
-            matches = _try("ExoFOP", catalogue_matches, event.object_id, event, cache_dir, timeout)
-            if cutout is None:
-                sector = _sector_at(frame, event.t0)
-                if sector is not None:
-                    cutout = _try("TESScut", query_cutout, star, sector)
-        if cutout is not None:
-            analysis = _try("cutout analysis", cutout_analysis, cutout, event, star)
-        fig = draw_sheet(event, frame, star, score=score, check=check, analysis=analysis, neighbours=neighbours,
-                         objects=objects, objects_track=track, matches=matches, scan=scan, limits=limits)
-        return _atomic_save(fig, output_path)
+        inputs = prepare_sheet(event, frame, star=star, score=score, online=online, cutout=cutout,
+                               period_range=period_range, timeout=timeout, cache_dir=cache_dir)
+        return _atomic_save(draw_sheet(inputs, limits), output_path)
     except Exception as error:
         LOG.exception(f"single-transit sheet failed for {getattr(event, 'object_id', event)}: {error}")
         return None
+
+
+def single_transit_report(events, frames, output_path, stars=None, scores=None, online=True, title=None,
+                          period_range=(1.0, 1000.0), limits=None, timeout=30, cache_dir=None, workers=4):
+    """One PDF with a summary page and a sheet per event (e.g. every MORIARTY event that passes the vetting).
+
+    :param events: list of ``SingleTransitEvent`` or rows
+    :param frames: {object_id: light curve DataFrame} (one per star, all its sectors)
+    :param stars: optional {object_id: Star}; scores: optional {(object_id, t0): (time, score)}
+    :param workers: threads for the online queries (the drawing is sequential)
+    :return: the written path, or ``None``. A sheet that fails becomes a short page; the report is still written.
+    """
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        events = [e if isinstance(e, SingleTransitEvent) else SingleTransitEvent.from_row(e) for e in events]
+        stars = dict(stars or {})
+        scores = scores or {}
+        if online:
+            _mast_timeout(timeout * 4)
+            for object_id in {e.object_id for e in events}:
+                if object_id not in stars or not _finite(stars[object_id].ra):
+                    stars[object_id] = _try("TIC star", query_star, object_id) or Star()
+        neighbours = {}
+        if online:
+            for object_id, star in stars.items():
+                if _finite(star.ra):
+                    neighbours[object_id] = _try("TIC neighbours",
+                                                 lambda s=star: _with_separation(query_neighbours(s), s))
+
+        def prepare(event):
+            frame = frames.get(event.object_id)
+            if frame is None:
+                return event, None
+            try:
+                return event, prepare_sheet(event, frame, star=stars.get(event.object_id), online=online,
+                                            score=scores.get((event.object_id, event.t0)),
+                                            neighbours=neighbours.get(event.object_id), period_range=period_range,
+                                            timeout=timeout, cache_dir=cache_dir)
+            except Exception as error:
+                LOG.warning(f"single-transit report: {event.object_id} {event.t0:.3f} not prepared ({error})")
+                return event, None
+
+        with ThreadPoolExecutor(max(1, workers)) as pool:
+            prepared = list(pool.map(prepare, events))
+        rows = []
+        for event, inputs in prepared:
+            chips = _try("chips", chips_of, inputs, limits) if inputs is not None else None
+            rows.append((event, inputs, chips or []))
+        order = sorted(range(len(rows)), key=lambda k: (-_severity(rows[k][2]), rows[k][0].object_id, rows[k][0].t0))
+        rows = [rows[k] for k in order]
+        directory = os.path.dirname(os.path.abspath(output_path))
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, suffix=".pdf")
+        os.close(fd)
+        try:
+            with PdfPages(tmp) as pdf:
+                for fig in summary_pages(rows, title):
+                    pdf.savefig(fig)
+                for k, (event, inputs, _) in enumerate(rows, 1):
+                    note = f"event {k} of {len(rows)}"
+                    try:
+                        fig = draw_sheet(inputs, limits, page_note=note) if inputs is not None else \
+                            _stub_page(event, "no light curve for this star", note)
+                    except Exception as error:
+                        LOG.warning(f"single-transit report: sheet of {event.object_id} failed ({error})")
+                        fig = _stub_page(event, f"sheet not available: {error}", note)
+                    pdf.savefig(fig)
+            os.replace(tmp, output_path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        return output_path
+    except Exception as error:
+        LOG.exception(f"single-transit report failed: {error}")
+        return None
+
+
+SEVERITY = {BAD: 3, GOLD: 1}
+SUMMARY_ROWS = 26
+
+
+def _severity(chips):
+    return sum(SEVERITY.get(c.color, 0) for c in chips)
+
+
+def summary_pages(rows, title=None):
+    """Summary pages: one line per event (ordered from the most to the least worrying) with its warnings as cells."""
+    pages = []
+    names = [c.title for c in rows[0][2]] if rows and rows[0][2] else []
+    for start in range(0, max(len(rows), 1), SUMMARY_ROWS):
+        chunk = rows[start:start + SUMMARY_ROWS]
+        with matplotlib.rc_context(report_style()):
+            fig = Figure(figsize=PAGE_SIZE)
+            fig.text(.03, .962, title or "Single-transit candidates", fontsize=12.5, fontweight="bold", color=INK)
+            fig.text(.97, .962, f"{len(rows)} events · summary {start // SUMMARY_ROWS + 1}", fontsize=8, color=MUTED,
+                     ha="right")
+            fig.add_artist(Line2D([.03, .97], [.93, .93], color=GRID, lw=.8))
+            columns = [(.03, "#"), (.06, "star"), (.17, "t0 (BTJD)"), (.25, "dur. (h)"), (.31, "depth (ppt)"),
+                       (.38, "S/N")]
+            y0, step = .885, .031
+            for x, label in columns:
+                fig.text(x, y0 + .012, label, fontsize=6.5, color=MUTED, fontweight="bold")
+            x_chips, w_chip = .43, .54 / max(len(names), 1)
+            for j, name in enumerate(names):
+                fig.text(x_chips + (j + .5) * w_chip, y0 + .012, name, fontsize=5.6, color=MUTED, ha="center",
+                         fontweight="bold")
+            for r, (event, inputs, chips) in enumerate(chunk):
+                y = y0 - (r + 1) * step
+                values = [str(start + r + 1), event.object_id, f"{event.t0:.3f}", f"{event.duration_h:.2f}",
+                          f"{event.depth_ppt:.2f}", f"{event.snr_red:.1f}" if _finite(event.snr_red) else "-"]
+                for (x, _), value in zip(columns, values):
+                    fig.text(x, y + .008, value, fontsize=6.5, color=INK)
+                for j, chip in enumerate(chips):
+                    fig.add_artist(FancyBboxPatch((x_chips + j * w_chip + .002, y + .002), w_chip - .004, step - .006,
+                                                  boxstyle="round,pad=0,rounding_size=0.003",
+                                                  transform=fig.transFigure, facecolor=chip.color, edgecolor="none"))
+                    fig.text(x_chips + (j + .5) * w_chip, y + .009, _short(chip.value), fontsize=4.8, color="white",
+                             ha="center")
+                if inputs is None:
+                    fig.text(x_chips, y + .008, "not prepared (no light curve)", fontsize=6, color=MUTED)
+            fig.text(.03, .03, "Ordered by warnings (red counts 3, amber 1). Pages after the summary: one sheet per "
+                     "event in this order.", fontsize=6, color=MUTED)
+        pages.append(fig)
+    return pages
+
+
+def _short(text, n=18):
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def _stub_page(event, text, note):
+    with matplotlib.rc_context(report_style()):
+        fig = Figure(figsize=PAGE_SIZE)
+        fig.text(.03, .962, f"Single-transit vetting sheet · {event.object_id}", fontsize=12.5, fontweight="bold",
+                 color=INK)
+        fig.text(.97, .962, f"t0 {event.t0:.3f} BTJD · {note}", fontsize=8, color=MUTED, ha="right")
+        fig.text(.5, .5, text, ha="center", va="center", color=MUTED, fontsize=9)
+    return fig
 
 
 def _try(name, function, *args):

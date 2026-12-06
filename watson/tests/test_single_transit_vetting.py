@@ -140,3 +140,53 @@ def test_cutout_analysis_with_constant_sky_ignores_a_sky_change():
     result = sts.cutout_analysis(cutout, _event(), Star(ra=1.0, dec=1.0))
     # with a constant sky the aperture sees the sky change as a brightening, never as a transit-like dip
     assert result["depth"] < 0
+
+
+def _pages(path):
+    import re
+    return len(re.findall(rb"/Type\s*/Page[^s]", open(path, "rb").read()))
+
+
+def test_report_has_a_summary_and_one_page_per_event(tmp_path):
+    frames = {"TIC 1": _frame(), "TIC 2": _frame(seed=2, depth=0.0, background_bump=DEPTH)}
+    events = [_event(), _event(t0=1508.0, snr_red=6.0),
+              _event(object_id="TIC 2", background_fraction=1.0, background_flux_p=1e-4)]
+    path = sts.single_transit_report(events, frames, str(tmp_path / "report.pdf"), online=False)
+    assert path == str(tmp_path / "report.pdf")
+    assert _pages(path) == 1 + 3
+
+
+def test_report_puts_the_most_worrying_event_first_and_survives_a_missing_star(tmp_path):
+    frames = {"TIC 1": _frame(), "TIC 2": _frame(seed=2, depth=0.0, background_bump=DEPTH)}
+    clean = _event()
+    fake = _event(object_id="TIC 2", background_fraction=1.0, background_flux_p=1e-4, gap_distance_d=0.1)
+    orphan = _event(object_id="TIC 3")
+    prepared = [sts.prepare_sheet(e, frames[e.object_id], online=False) for e in (clean, fake)]
+    assert sts._severity(sts.chips_of(prepared[1])) > sts._severity(sts.chips_of(prepared[0]))
+    path = sts.single_transit_report([clean, fake, orphan], frames, str(tmp_path / "r.pdf"), online=False)
+    assert _pages(path) == 1 + 3
+
+
+def test_draw_sheet_returns_a_figure_a_host_can_add_to_its_own_pdf(tmp_path):
+    from matplotlib.backends.backend_pdf import PdfPages
+    inputs = sts.prepare_sheet(_event(), _frame(), online=False)
+    with PdfPages(tmp_path / "host.pdf") as pdf:
+        pdf.savefig(sts.draw_sheet(inputs, page_note="candidate 1"))
+        pdf.savefig(sts.draw_sheet(inputs, page_note="candidate 2"))
+    assert _pages(str(tmp_path / "host.pdf")) == 2
+
+
+def test_centroid_and_pointing_are_measured_by_the_sheet_when_missing():
+    frame = _frame()
+    clean = sts._chip_centroid(_event(centroid_p=np.nan), sts.LIMITS, frame)
+    assert clean.color == OK and "sheet" in clean.note
+    shifted = frame.copy()
+    inside = np.abs(shifted["time"] - T0) < DUR_H / 48
+    shifted.loc[inside, "centroid_x"] += 0.02                     # the light centre moves during the dip
+    assert sts._chip_centroid(_event(centroid_p=np.nan), sts.LIMITS, shifted).color == GOLD
+    assert sts._chip_motion(_event(motion_depth_fraction=np.nan), sts.LIMITS, frame).color == OK
+    jitter = frame.copy()                                        # a dip made by the pointing
+    jitter["motion_x"] = 0.0
+    jitter.loc[inside, "motion_x"] = 1.0
+    jitter["flux"] = 1 - DEPTH * jitter["motion_x"] + np.random.default_rng(5).normal(0, 5e-4, len(jitter))
+    assert sts._chip_motion(_event(motion_depth_fraction=np.nan), sts.LIMITS, jitter).color == BAD
