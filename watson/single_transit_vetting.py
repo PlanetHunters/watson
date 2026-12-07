@@ -78,6 +78,9 @@ LIMITS = {
     "diff_sigma": 3.0,
     "diff_min_snr": 5.0,             # below this S/N of the dimming in the difference image the test is not decisive (known on-target dips scatter up to 1.2 px below it)
     "diff_dipole": 0.3,
+    "network_threshold": 0.90,       # calibrated network threshold, cadences shorter than network_slow_cadence_s
+    "network_threshold_slow": 0.55,  # calibrated network threshold at long cadence (own false-alarm budget)
+    "network_slow_cadence_s": 1200.0,
     "diff_far_sigma": 5.0,           # a pixel farther than FAR_PX from the dip, dimming at least this and more than the dip: amber              # negative lobe / peak of the difference image around the dip: image moved
 }
 
@@ -104,6 +107,8 @@ class SingleTransitEvent:
     period_p84: float = np.nan
     rp_earth: float = np.nan
     cadence_s: float = np.nan
+    selection: str = ""          # a priori rules: 'kept' or the rule that rejected the event
+    status: str = ""             # characterization: 'candidate' or the reason it is not
     flags: str = ""
     label: str = ""
 
@@ -730,14 +735,16 @@ def _chip_background(event, check, limits):
         return Chip("Background", "-", GREY, raw_note)
     clear = _finite(p) and p < limits["background_p"]
     in_window = lo < fraction < hi
-    if in_window and (clear or raw_kills):
+    # red only for the calibrated veto of MORIARTY (fraction in the window with a clear background change); the
+    # background-added-back test is an optional check, amber
+    if in_window and clear:
         color = BAD
     elif in_window or (clear and fraction > 0) or raw_kills:
         color = GOLD
     else:
         color = OK
-    value = f"{fraction:.2f} × depth" + (f" · p {p:.0e}" if _finite(p) else "")
-    return Chip("Background", value, color, raw_note or "asteroids, scattered light", f"{fraction:.2f}")
+    note = raw_note or (f"p {p:.0e}" if _finite(p) else "asteroids, scattered light")
+    return Chip("Background", f"{fraction:.2f} × depth", color, note, f"{fraction:.2f}")
 
 
 def _chip_centroid(event, limits, frame=None):
@@ -879,12 +886,48 @@ def _chip_periods(scan):
                 f"{n} other dips" if n else "no other dip", f"{n} dips" if n else "none")
 
 
+# Mandatory filters of MORIARTY (a failure is red); every other check is optional and at most amber, its note saying
+# when the warning is strong (user decision, 2026-12-07).
+MANDATORY = ("Rules", "S/N red", "Shape ΔBIC", "Gap distance", "Background")
+
+
+def _chip_network(event, limits):
+    if not _finite(event.max_score):
+        return Chip("Network", "-", GREY)
+    slow = _finite(event.cadence_s) and event.cadence_s >= limits["network_slow_cadence_s"]
+    threshold = limits["network_threshold_slow" if slow else "network_threshold"]
+    return Chip("Network", f"{event.max_score:.2f}", OK if event.max_score >= threshold else GOLD,
+                f"calibrated {threshold:g}", f"{event.max_score:.2f}")
+
+
+def _chip_rules(event):
+    selection, status = (event.selection or "").strip(), (event.status or "").strip()
+    if not selection and not status:
+        return Chip("Rules", "-", GREY)
+    if selection and selection != "kept":
+        return Chip("Rules", selection.replace("_", " "), BAD, "a priori rules", _short(selection, 11))
+    if status and status != "candidate":
+        return Chip("Rules", status.replace("_", " "), BAD, "characterization", _short(status, 11))
+    return Chip("Rules", "passed", OK, "a priori rules, fit", "passed")
+
+
+def apply_policy(chips):
+    """Red only for the mandatory filters: a red optional check becomes amber with a 'strong' note."""
+    out = []
+    for chip in chips:
+        if chip.color == BAD and chip.title not in MANDATORY:
+            chip = Chip(chip.title, chip.value, GOLD, f"strong: {chip.note}" if chip.note else "strong", chip.short)
+        out.append(chip)
+    return out
+
+
 def build_chips(event, star, frame, check, objects, neighbours, analysis, matches, scan, limits, track=None):
-    return [_chip_snr(event, limits), _chip_shape(event, limits), _chip_gap(event, frame, limits),
+    return apply_policy([_chip_network(event, limits), _chip_rules(event),
+            _chip_snr(event, limits), _chip_shape(event, limits), _chip_gap(event, frame, limits),
             _chip_background(event, check, limits), _chip_centroid(event, limits, frame), _chip_motion(event, limits, frame),
             _chip_asteroids(star, objects, limits, track), _chip_neighbours(star, neighbours, limits),
             _chip_ffi_depth(analysis, event), _chip_location(analysis, neighbours, star, limits),
-            _chip_catalogues(matches), _chip_periods(scan)]
+            _chip_catalogues(matches), _chip_periods(scan)])
 
 
 # ---------------------------------------------------------------------------------------------- drawing
@@ -913,17 +956,28 @@ def _band(ax, event, hours=True):
     ax.axvspan(-half, half, color=TRANSIT_BAND, alpha=.5, lw=0)
 
 
+# Column labels of the summary table, short enough for one column per chip
+SHORT_TITLES = {"Shape ΔBIC": "Shape", "Gap distance": "Gaps", "Background": "Backgr.", "Centroids": "Centr.",
+                "Pointing": "Pointing", "Asteroids": "Asteroids", "Neighbours": "Neighb.", "FFI photometry": "FFI phot.",
+                "Dip location": "Location", "TOI / CTOI": "TOI/CTOI", "Other epochs": "Epochs"}
+
+
 def draw_chips(fig, chips, y=0.835, height=0.075):
     n = len(chips)
     width = 0.94 / n
+    scale = min(1.0, 12.0 / max(n, 1))           # the fonts shrink when more than 12 chips share the row
+    chars = max(8, int(width * 270 / scale))      # characters that fit in a chip at the note font size
     for i, chip in enumerate(chips):
         x = 0.03 + i * width
         fig.add_artist(FancyBboxPatch((x + 0.002, y), width - 0.006, height, boxstyle="round,pad=0,rounding_size=0.006",
                                       transform=fig.transFigure, facecolor=chip.color, edgecolor="none", alpha=.92))
-        fig.text(x + 0.006, y + height - 0.017, chip.title, fontsize=6.4, color="white", fontweight="bold")
-        fig.text(x + 0.006, y + height - 0.040, chip.value, fontsize=5.6, color="white")
+        title = chip.title if len(chip.title) <= int(chars * .62) else SHORT_TITLES.get(chip.title, chip.title)
+        fig.text(x + 0.006, y + height - 0.017, _short(title, int(chars * .62)), fontsize=6.4 * scale,
+                 color="white", fontweight="bold")
+        fig.text(x + 0.006, y + height - 0.040, _short(chip.value, int(chars * .85)), fontsize=5.6 * scale,
+                 color="white")
         if chip.note:
-            fig.text(x + 0.006, y + 0.008, chip.note, fontsize=5.0, color="white", alpha=.9)
+            fig.text(x + 0.006, y + 0.008, _short(chip.note, chars), fontsize=5.0 * scale, color="white", alpha=.9)
 
 
 def _draw_segment(ax, frame, event):
@@ -1352,9 +1406,9 @@ def summary_pages(rows, title=None):
             for x, label in columns:
                 fig.text(x, y0 + .012, label, fontsize=6.5, color=MUTED, fontweight="bold")
             x_chips, w_chip = .43, .54 / max(len(names), 1)
-            for j, name in enumerate(names):
-                fig.text(x_chips + (j + .5) * w_chip, y0 + .012, name, fontsize=5.6, color=MUTED, ha="center",
-                         fontweight="bold")
+            for j, name in enumerate(names):       # labels on two alternating lines so that neighbours never touch
+                fig.text(x_chips + (j + .5) * w_chip, y0 + .010 + .012 * (j % 2), SHORT_TITLES.get(name, name),
+                         fontsize=5.4, color=MUTED, ha="center", fontweight="bold")
             for r, (event, inputs, chips) in enumerate(chunk):
                 y = y0 - (r + 1) * step
                 values = [str(start + r + 1), event.object_id, f"{event.t0:.3f}", f"{event.duration_h:.2f}",
@@ -1369,8 +1423,9 @@ def summary_pages(rows, title=None):
                              color="white", ha="center")
                 if inputs is None:
                     fig.text(x_chips, y + .008, "not prepared (no light curve)", fontsize=6, color=MUTED)
-            fig.text(.03, .03, "Ordered by warnings (red counts 3, amber 1). Pages after the summary: one sheet per "
-                     "event in this order.", fontsize=6, color=MUTED)
+            fig.text(.03, .03, "Red: a mandatory filter of MORIARTY fails; amber: an optional check warns, or the network score is "
+                     "below its calibrated threshold. Ordered by warnings (red counts 3, amber 1); one sheet per event "
+                     "follows, in this order.", fontsize=6, color=MUTED)
         pages.append(fig)
     return pages
 

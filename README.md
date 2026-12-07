@@ -28,6 +28,27 @@ signals not complying with any of the thresholds.
 
 For more information check the docs: [https://dearwatson.readthedocs.io](https://dearwatson.readthedocs.io)
 
+## Single-transit vetting sheets
+
+`watson.single_transit_vetting` builds a one-page sheet for a single-transit event (a MORIARTY event or any dip with
+`t0`, duration and depth) and a report with a table of cards for all the events followed by one sheet per event:
+
+```python
+from watson.single_transit_vetting import SingleTransitEvent, frame_from_lightkurve, single_transit_report
+
+events = [SingleTransitEvent.from_row(row) for row in moriarty_events.to_dict("records")]
+frames = {e.object_id: frame_from_lightkurve(light_curves[e.object_id]) for e in events}
+single_transit_report(events, frames, "single_transits.pdf", online=True)
+```
+
+Each card is one check. **Red** means that a mandatory filter of MORIARTY fails: the a priori rules or the fit
+(`Rules`), the S/N corrected for red noise, the transit shape against a step, a sinusoid and a polynomial, the distance to
+a long gap and the background veto. **Amber** means that an optional check warns (centroids, pointing, known asteroids,
+neighbours, the location of the dip in the full-frame images, the other epochs...), even when the warning is strong (the
+note says `strong`), or that the network score is below its calibrated threshold (0.90, and 0.55 at cadences of 1200 s
+or more). Green: nothing to report; grey: not measured; blue: information (a TOI or another dip). The report orders
+the events from the most to the least worrying. A sheet never raises: a part that fails is drawn as unavailable.
+
 ## System dependencies
 
 WATSON's Python dependencies are installed with `pip`, but PDF processing also

@@ -248,3 +248,45 @@ def test_dip_location_is_amber_when_a_source_away_from_the_fit_dims_more():
     res = sts.cutout_analysis(cut, _event(), star)
     chip = sts._chip_location(res, None, star, sts.LIMITS)
     assert chip.color == GOLD and chip.short == "elsewhere"
+
+
+def test_policy_keeps_red_for_mandatory_filters_and_turns_optional_red_into_strong_amber():
+    chips = [sts.Chip("S/N red", "3.0", BAD), sts.Chip("Dip location", "1.2 px", BAD, "on TIC 2"),
+             sts.Chip("Centroids", "p 0.4", OK)]
+    out = sts.apply_policy(chips)
+    assert [c.color for c in out] == [BAD, GOLD, OK]
+    assert out[1].note == "strong: on TIC 2"
+
+
+def test_sheet_chips_follow_the_policy_for_a_neighbour_dip():
+    star = Star(ra=1.0, dec=1.0, tmag=10.0)
+    neighbours = pd.DataFrame({"ID": [1, 2], "ra": [1.0, 2.0], "dec": [1.0, 2.0], "Tmag": [10.0, 13.0],
+                               "sep_px": [0.0, 1.5]})
+    analysis = sts.cutout_analysis(_cube_with_dip(8.5, 7.0, depth=0.15), _event(), star)
+    chips = sts.build_chips(_event(max_score=0.95, cadence_s=120.0, selection="kept", status="candidate"), star,
+                            _frame(), None, None, neighbours, analysis, None, None, sts.LIMITS)
+    by_title = {c.title: c for c in chips}
+    assert all(c.color != BAD for c in chips if c.title not in sts.MANDATORY)
+    assert by_title["Network"].color == OK and by_title["Rules"].color == OK
+    assert any(c.color == GOLD and c.note.startswith("strong") for c in chips)
+
+
+def test_network_chip_is_amber_below_the_calibrated_threshold_of_its_cadence():
+    limits = sts.LIMITS
+    assert sts._chip_network(_event(max_score=0.7, cadence_s=120.0), limits).color == GOLD
+    assert sts._chip_network(_event(max_score=0.7, cadence_s=1800.0), limits).color == OK
+    assert sts._chip_network(_event(max_score=0.5, cadence_s=1800.0), limits).color == GOLD
+    assert sts._chip_network(_event(max_score=0.92, cadence_s=200.0), limits).color == OK
+
+
+def test_rules_chip_is_red_when_an_a_priori_rule_or_the_fit_rejects_the_event():
+    assert sts._chip_rules(_event(selection="gaps")).color == BAD
+    assert sts._chip_rules(_event(selection="kept", status="incomplete_transit")).color == BAD
+    assert sts._chip_rules(_event(selection="kept", status="candidate")).color == OK
+    assert sts._chip_rules(_event()).title == "Rules"
+
+
+def test_background_added_back_alone_is_only_amber():
+    event = _event(background_fraction=0.9, background_flux_p=0.5)
+    check = {"fraction": 0.9, "sap_depth": 4.0, "raw_depth": 0.4}
+    assert sts._chip_background(event, check, sts.LIMITS).color == GOLD

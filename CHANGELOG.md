@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Added
+
+- `watson.single_transit_vetting`: a one-page vetting sheet per single-transit event and a report with a table of cards
+  for all the events. Checks: S/N, transit shape against a step, a sinusoid and a polynomial, distance to gaps, the
+  background (asteroids, scattered light), centroids, pointing, known asteroids (SkyBoT), neighbours, own photometry of the
+  full-frame images, the location of the dip in a difference image (with image-motion and "dimming elsewhere" flags), the
+  TOI and CTOI catalogues and the periods allowed by the other epochs.
+- Cards **Network** (score against the calibrated threshold of MORIARTY, 0.90 and 0.55 at 1200 s or more: amber below)
+  and **Rules** (a priori rules and fit: red when one rejects the event); `SingleTransitEvent` has `selection` and `status`.
+
+### Changed
+
+- Card colours: red only when a mandatory filter of MORIARTY fails (rules, S/N, shape, gaps, background veto); an
+  optional check is at most amber, with a `strong` note when it would have been red. The background card is red only for
+  the calibrated veto; the background-added-back test alone is amber. The cards shrink to fit 14 in a row and the
+  summary table uses short column labels on two lines.
+
 ### Testing and CI
 
 - **The pull request CI ran no test.** `tox.ini` required `tox-conda`; the runner has no conda, tox said `ERROR: Cannot locate the

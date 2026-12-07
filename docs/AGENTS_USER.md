@@ -83,3 +83,12 @@ to look closer, not a discovery.
 - `SocketBlockedError`, timeouts, `RemoteServiceError`: MAST or TRILEGAL did not answer. Try again later; do not loop.
 - The field of view is empty and no error is raised: `vetting_field_of_view` catches its own errors and logs them; read the log.
 - A TRICERATOPS stage that dies of memory: use fewer `cpus`.
+
+## Single-transit events
+
+For single-transit events (for example those of MORIARTY) use `watson.single_transit_vetting.single_transit_report(events,
+frames, path)`: a table of cards for all the events and one sheet per event. Red card: a mandatory filter of MORIARTY fails (rules
+and fit, S/N corrected for red noise, shape, distance to a long gap, background veto); amber: an optional check warns, or the network
+score is below its calibrated threshold. Amber with a `strong` note (the dip located on a neighbour, a known asteroid on the star)
+deserves a look before any follow-up. The sheets query MAST, TESScut, SkyBoT and ExoFOP when `online=True`; offline they still draw
+what the light curve allows.

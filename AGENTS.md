@@ -32,6 +32,7 @@ Always understand the user's question or command fully before writing any code. 
 watson/
 ├── watson.py                    # Core class (~2700 lines)
 ├── report.py                    # PDF report generation
+├── single_transit_vetting.py    # Sheets and card report of single-transit events (MORIARTY)
 ├── neighbours.py                # Neighbour star catalog queries
 ├── data_validation_report/
 │   └── DvrPreparer.py          # Download official DV reports
@@ -234,6 +235,16 @@ units of its own noise. The first and last day of every orbit and the instants w
 not counted. The numbers (1 d trend, 2 modes, 1 d of border, 4 sigma and 30 % for the glitches) were chosen on two cutouts of one
 star and not validated elsewhere: say so if you change or rely on them. A map of the strongest dip of every pixel was tried and
 removed: on 5 other targets it did not rank an injected eclipse first where the field already had larger dips.
+
+## The single-transit sheets
+
+`watson/single_transit_vetting.py` draws one sheet per single-transit event and a report that starts with a table of cards.
+The colour policy is a decision of the user (2026-12-07), not a style: **red only when a mandatory filter of MORIARTY fails**
+(`MANDATORY`: `Rules`, `S/N red`, `Shape ΔBIC`, `Gap distance`, `Background`, the last only for the calibrated veto);
+every other check goes through `apply_policy`, which turns its red into amber with a `strong` note. The `Network` card is amber
+below the calibrated threshold (0.90; 0.55 at 1200 s or more, `LIMITS`). A new check is optional unless MORIARTY rejects events
+with it; if you add a mandatory one, add its title to `MANDATORY`, the README and the CHANGELOG. A sheet never raises: wrap new
+parts in `_try`.
 
 ## Documentation goes in the same pull request
 
