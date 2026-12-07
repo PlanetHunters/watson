@@ -1,8 +1,8 @@
 """Single-transit vetting: a one-page vetting sheet for a single-transit candidate.
 
 The sheet puts on one landscape page what is needed to judge a single transit by eye, with a row of coloured
-warnings on top (green: nothing to report, amber: look at it, red: a known false-positive signature, grey: not
-measured):
+warnings on top (green: nothing to report; red: a mandatory filter of MORIARTY fails; amber: an optional check warns
+or the network score is below its calibrated threshold; grey: not measured; blue: information):
 
 - the segment with the event, and the network score around it (when given);
 - the event with the fitted box and three non-transit explanations of a dip (a step, a sinusoid, a polynomial);
@@ -31,6 +31,7 @@ Input light curve: a ``pandas.DataFrame`` with ``time`` (BTJD) and ``flux`` (nor
 ``motion_x``, ``motion_y`` and ``sector``. ``frame_from_lightkurve`` builds it from ``lightkurve`` objects.
 """
 import logging
+import re
 import os
 import tempfile
 from dataclasses import dataclass, field
@@ -1206,18 +1207,21 @@ class SheetInputs:
     scan: Optional[dict] = None
 
 
-def draw_sheet(inputs, limits=None, page_note=None):
-    """The ``Figure`` of one sheet from prepared inputs (no I/O). A host report (e.g. SHERLOCK) adds it as a page."""
+def draw_sheet(inputs, limits=None, page_note=None, header=True):
+    """The ``Figure`` of one sheet from prepared inputs (no I/O). A host report (e.g. SHERLOCK) adds it as a page or,
+    with ``header=False`` (no title line: the host draws its own header, logo and target information), as an image
+    in its own page (``figure_image``)."""
     limits = {**LIMITS, **(limits or {})}
     i = inputs
     event, frame, star = i.event, i.frame, i.star
     with matplotlib.rc_context(report_style()):
         fig = Figure(figsize=PAGE_SIZE)
-        fig.text(.03, .962, f"Single-transit vetting sheet · {event.object_id}", fontsize=12.5, fontweight="bold",
-                 color=INK)
-        fig.text(.97, .962, f"t0 {event.t0:.3f} BTJD" + (f" · {page_note}" if page_note else ""), fontsize=8,
-                 color=MUTED, ha="right")
-        fig.add_artist(Line2D([.03, .97], [.93, .93], color=GRID, lw=.8))
+        if header:
+            fig.text(.03, .962, f"Single-transit vetting sheet · {event.object_id}", fontsize=12.5, fontweight="bold",
+                     color=INK)
+            fig.text(.97, .962, f"t0 {event.t0:.3f} BTJD" + (f" · {page_note}" if page_note else ""), fontsize=8,
+                     color=MUTED, ha="right")
+            fig.add_artist(Line2D([.03, .97], [.93, .93], color=GRID, lw=.8))
         draw_chips(fig, chips_of(i, limits))
         _text_block(fig, event, star, i.check, i.analysis, i.matches)
         _panel(fig, [.05, .56, .58, .14], "Segment (1-h bins)", _draw_segment, frame, event)
@@ -1235,8 +1239,8 @@ def draw_sheet(inputs, limits=None, page_note=None):
                "difference", star, i.neighbours, i.track)
         _panel(fig, [.38, .06, .25, .17], "Own FFI photometry", _draw_ffi_curve, i.analysis, event)
         _panel(fig, [.70, .16, .27, .035], "Periods allowed by the other epochs", _draw_periods, i.scan, event)
-        fig.text(.97, .012, "green: nothing to report · amber: look at it · red: false-positive signature · grey: not "
-                 "measured · blue: information", fontsize=5.5, color=MUTED, ha="right")
+        fig.text(.97, .012, "green: nothing to report · red: a mandatory filter fails · amber: an optional check warns or "
+                 "the network is below its threshold · grey: not measured · blue: information", fontsize=5.5, color=MUTED, ha="right")
     return fig
 
 
@@ -1305,70 +1309,131 @@ def single_transit_sheet(event, frame, output_path, star=None, score=None, onlin
         return None
 
 
-def single_transit_report(events, frames, output_path, stars=None, scores=None, online=True, title=None,
-                          period_range=(1.0, 1000.0), limits=None, timeout=30, cache_dir=None, workers=4):
-    """One PDF with a summary page and a sheet per event (e.g. every MORIARTY event that passes the vetting).
+def prepare_report(events, frames, stars=None, scores=None, online=True, period_range=(1.0, 1000.0), limits=None,
+                   timeout=30, cache_dir=None, workers=4):
+    """Everything a report needs, without drawing: ``[(event, inputs, chips)]`` from the most to the least worrying.
 
-    :param events: list of ``SingleTransitEvent`` or rows
+    A host report (SHERLOCK) calls this once and then takes ``cards_table(rows)`` for its tables and
+    ``report_figures(rows)`` for its pages, around pages of its own. ``inputs`` is ``None`` for an event without a light
+    curve or whose preparation failed; ``chips`` is then empty.
+
+    :param events: list of ``SingleTransitEvent`` or rows of a MORIARTY events table
     :param frames: {object_id: light curve DataFrame} (one per star, all its sectors)
     :param stars: optional {object_id: Star}; scores: optional {(object_id, t0): (time, score)}
     :param workers: threads for the online queries (the drawing is sequential)
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    events = [e if isinstance(e, SingleTransitEvent) else SingleTransitEvent.from_row(e) for e in events]
+    stars = dict(stars or {})
+    scores = scores or {}
+    if online:
+        _mast_timeout(timeout * 4)
+        for object_id in {e.object_id for e in events}:
+            if object_id not in stars or not _finite(stars[object_id].ra):
+                stars[object_id] = _try("TIC star", query_star, object_id) or Star()
+    neighbours = {}
+    if online:
+        for object_id, star in stars.items():
+            if _finite(star.ra):
+                neighbours[object_id] = _try("TIC neighbours", lambda s=star: _with_separation(query_neighbours(s), s))
+
+    def prepare(event):
+        frame = frames.get(event.object_id)
+        if frame is None:
+            return event, None
+        try:
+            return event, prepare_sheet(event, frame, star=stars.get(event.object_id), online=online,
+                                        score=scores.get((event.object_id, event.t0)),
+                                        neighbours=neighbours.get(event.object_id), period_range=period_range,
+                                        timeout=timeout, cache_dir=cache_dir)
+        except Exception as error:
+            LOG.warning(f"single-transit report: {event.object_id} {event.t0:.3f} not prepared ({error})")
+            return event, None
+
+    with ThreadPoolExecutor(max(1, workers)) as pool:
+        prepared = list(pool.map(prepare, events))
+    rows = []
+    for event, inputs in prepared:
+        chips = _try("chips", chips_of, inputs, limits) if inputs is not None else None
+        rows.append((event, inputs, chips or []))
+    order = sorted(range(len(rows)), key=lambda k: (-_severity(rows[k][2]), rows[k][0].object_id, rows[k][0].t0))
+    return [rows[k] for k in order]
+
+
+COLOUR_NAMES = {BAD: "red", GOLD: "amber", OK: "green", BLUE: "blue", GREY: "grey"}
+
+
+def verdict(chips):
+    """'red' if a mandatory filter fails, 'amber' if only warnings, 'green' otherwise ('grey' without cards)."""
+    colours = {c.color for c in chips}
+    if not chips:
+        return "grey"
+    return "red" if BAD in colours else ("amber" if GOLD in colours else "green")
+
+
+def cards_table(rows):
+    """One row per event (in the order of ``rows``): the event columns, ``verdict`` and, per card, its colour, value
+    and note (``<card>_colour``, ``<card>_value``, ``<card>_note``), for a CSV or a host table."""
+    records = []
+    for rank, (event, inputs, chips) in enumerate(rows, 1):
+        record = {"rank": rank, **{k: getattr(event, k) for k in SingleTransitEvent.__dataclass_fields__},
+                  "verdict": verdict(chips), "prepared": inputs is not None}
+        for chip in chips:
+            key = re.sub(r"[^a-z0-9]+", "_", chip.title.lower().replace("δ", "d")).strip("_")
+            record[f"{key}_colour"] = COLOUR_NAMES.get(chip.color, chip.color)
+            record[f"{key}_value"] = chip.value
+            record[f"{key}_note"] = chip.note
+        records.append(record)
+    return pd.DataFrame(records)
+
+
+def report_figures(rows, title=None, limits=None, header=True):
+    """The pages of the report as matplotlib ``Figure``: the summary table of cards, then one sheet per event. A host
+    saves them into its own ``PdfPages`` between pages of its own. Never raises for one event: a failed sheet is a
+    short page that says why."""
+    for fig in summary_pages(rows, title, header=header):
+        yield fig
+    for k, (event, inputs, _) in enumerate(rows, 1):
+        note = f"event {k} of {len(rows)}"
+        try:
+            fig = draw_sheet(inputs, limits, page_note=note, header=header) if inputs is not None else \
+                _stub_page(event, "no light curve for this star", note)
+        except Exception as error:
+            LOG.warning(f"single-transit report: sheet of {event.object_id} failed ({error})")
+            fig = _stub_page(event, f"sheet not available: {error}", note)
+        yield fig
+
+
+CARD_COLOURS = {name: colour for colour, name in COLOUR_NAMES.items()}   # 'red' -> hex, for a host's own table
+
+
+def figure_image(fig, output, dpi=200):
+    """Save a figure (a sheet or a summary page, typically drawn with ``header=False``) as a PNG cropped to its
+    content, for a host that places it in its own page (a reportlab ``Image``). ``output``: a path or a binary buffer."""
+    fig.savefig(output, format="png", dpi=dpi, bbox_inches="tight", pad_inches=0.05, facecolor="white")
+    return output
+
+
+def single_transit_report(events, frames, output_path, stars=None, scores=None, online=True, title=None,
+                          period_range=(1.0, 1000.0), limits=None, timeout=30, cache_dir=None, workers=4,
+                          cards_csv=None):
+    """One PDF with the summary table of cards and a sheet per event (``prepare_report`` + ``report_figures``).
+
+    :param cards_csv: optional path of the ``cards_table`` CSV
     :return: the written path, or ``None``. A sheet that fails becomes a short page; the report is still written.
     """
     try:
-        from concurrent.futures import ThreadPoolExecutor
-        events = [e if isinstance(e, SingleTransitEvent) else SingleTransitEvent.from_row(e) for e in events]
-        stars = dict(stars or {})
-        scores = scores or {}
-        if online:
-            _mast_timeout(timeout * 4)
-            for object_id in {e.object_id for e in events}:
-                if object_id not in stars or not _finite(stars[object_id].ra):
-                    stars[object_id] = _try("TIC star", query_star, object_id) or Star()
-        neighbours = {}
-        if online:
-            for object_id, star in stars.items():
-                if _finite(star.ra):
-                    neighbours[object_id] = _try("TIC neighbours",
-                                                 lambda s=star: _with_separation(query_neighbours(s), s))
-
-        def prepare(event):
-            frame = frames.get(event.object_id)
-            if frame is None:
-                return event, None
-            try:
-                return event, prepare_sheet(event, frame, star=stars.get(event.object_id), online=online,
-                                            score=scores.get((event.object_id, event.t0)),
-                                            neighbours=neighbours.get(event.object_id), period_range=period_range,
-                                            timeout=timeout, cache_dir=cache_dir)
-            except Exception as error:
-                LOG.warning(f"single-transit report: {event.object_id} {event.t0:.3f} not prepared ({error})")
-                return event, None
-
-        with ThreadPoolExecutor(max(1, workers)) as pool:
-            prepared = list(pool.map(prepare, events))
-        rows = []
-        for event, inputs in prepared:
-            chips = _try("chips", chips_of, inputs, limits) if inputs is not None else None
-            rows.append((event, inputs, chips or []))
-        order = sorted(range(len(rows)), key=lambda k: (-_severity(rows[k][2]), rows[k][0].object_id, rows[k][0].t0))
-        rows = [rows[k] for k in order]
+        rows = prepare_report(events, frames, stars=stars, scores=scores, online=online, period_range=period_range,
+                              limits=limits, timeout=timeout, cache_dir=cache_dir, workers=workers)
+        if cards_csv:
+            _try("cards table", lambda: _atomic_write_text(os.path.abspath(cards_csv), cards_table(rows).to_csv(index=False)))
         directory = os.path.dirname(os.path.abspath(output_path))
         os.makedirs(directory, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, suffix=".pdf")
         os.close(fd)
         try:
             with PdfPages(tmp) as pdf:
-                for fig in summary_pages(rows, title):
-                    pdf.savefig(fig)
-                for k, (event, inputs, _) in enumerate(rows, 1):
-                    note = f"event {k} of {len(rows)}"
-                    try:
-                        fig = draw_sheet(inputs, limits, page_note=note) if inputs is not None else \
-                            _stub_page(event, "no light curve for this star", note)
-                    except Exception as error:
-                        LOG.warning(f"single-transit report: sheet of {event.object_id} failed ({error})")
-                        fig = _stub_page(event, f"sheet not available: {error}", note)
+                for fig in report_figures(rows, title, limits):
                     pdf.savefig(fig)
             os.replace(tmp, output_path)
         finally:
@@ -1388,7 +1453,7 @@ def _severity(chips):
     return sum(SEVERITY.get(c.color, 0) for c in chips)
 
 
-def summary_pages(rows, title=None):
+def summary_pages(rows, title=None, header=True):
     """Summary pages: one line per event (ordered from the most to the least worrying) with its warnings as cells."""
     pages = []
     names = [c.title for c in rows[0][2]] if rows and rows[0][2] else []
@@ -1396,10 +1461,11 @@ def summary_pages(rows, title=None):
         chunk = rows[start:start + SUMMARY_ROWS]
         with matplotlib.rc_context(report_style()):
             fig = Figure(figsize=PAGE_SIZE)
-            fig.text(.03, .962, title or "Single-transit candidates", fontsize=12.5, fontweight="bold", color=INK)
-            fig.text(.97, .962, f"{len(rows)} events · summary {start // SUMMARY_ROWS + 1}", fontsize=8, color=MUTED,
-                     ha="right")
-            fig.add_artist(Line2D([.03, .97], [.93, .93], color=GRID, lw=.8))
+            if header:
+                fig.text(.03, .962, title or "Single-transit candidates", fontsize=12.5, fontweight="bold", color=INK)
+                fig.text(.97, .962, f"{len(rows)} events · summary {start // SUMMARY_ROWS + 1}", fontsize=8, color=MUTED,
+                         ha="right")
+                fig.add_artist(Line2D([.03, .97], [.93, .93], color=GRID, lw=.8))
             columns = [(.03, "#"), (.06, "star"), (.17, "t0 (BTJD)"), (.25, "dur. (h)"), (.31, "depth (ppt)"),
                        (.38, "S/N")]
             y0, step = .885, .031

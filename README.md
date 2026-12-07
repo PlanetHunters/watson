@@ -49,6 +49,19 @@ note says `strong`), or that the network score is below its calibrated threshold
 or more). Green: nothing to report; grey: not measured; blue: information (a TOI or another dip). The report orders
 the events from the most to the least worrying. A sheet never raises: a part that fails is drawn as unavailable.
 
+A host pipeline with its own report (SHERLOCK, with its logo, header and target information) takes the pieces instead
+of the PDF:
+
+```python
+from watson import single_transit_vetting as sts
+
+rows = sts.prepare_report(events, frames, online=True)           # [(event, inputs, cards)], most worrying first
+table = sts.cards_table(rows)        # one row per event: verdict, <card>_colour / _value / _note (sts.CARD_COLOURS: hex)
+for fig in sts.report_figures(rows, header=False):               # summary table of cards, then one sheet per event
+    sts.figure_image(fig, buffer)                                # PNG cropped to the content, for a page of the host
+```
+
+
 ## System dependencies
 
 WATSON's Python dependencies are installed with `pip`, but PDF processing also

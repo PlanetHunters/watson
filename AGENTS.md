@@ -244,7 +244,8 @@ The colour policy is a decision of the user (2026-12-07), not a style: **red onl
 every other check goes through `apply_policy`, which turns its red into amber with a `strong` note. The `Network` card is amber
 below the calibrated threshold (0.90; 0.55 at 1200 s or more, `LIMITS`). A new check is optional unless MORIARTY rejects events
 with it; if you add a mandatory one, add its title to `MANDATORY`, the README and the CHANGELOG. A sheet never raises: wrap new
-parts in `_try`.
+parts in `_try`. Hosts (SHERLOCK) draw their own header, logo and target information: keep `prepare_report`,
+`cards_table`, `report_figures(header=False)` and `figure_image` free of any page identity.
 
 ## Documentation goes in the same pull request
 

@@ -290,3 +290,43 @@ def test_background_added_back_alone_is_only_amber():
     event = _event(background_fraction=0.9, background_flux_p=0.5)
     check = {"fraction": 0.9, "sap_depth": 4.0, "raw_depth": 0.4}
     assert sts._chip_background(event, check, sts.LIMITS).color == GOLD
+
+
+def test_a_host_report_takes_the_rows_the_cards_table_and_the_figures(tmp_path):
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.figure import Figure
+    good = _event(max_score=0.95, cadence_s=120.0, selection="kept", status="candidate")
+    bad = _event(object_id="TIC 2", max_score=0.6, cadence_s=120.0, selection="gaps", snr_red=3.0)
+    lost = _event(object_id="TIC 3")
+    rows = sts.prepare_report([good, bad, lost], {"TIC 1": _frame(), "TIC 2": _frame(seed=2)}, online=False)
+    table = sts.cards_table(rows)
+    assert list(table["object_id"]) == ["TIC 2", "TIC 1", "TIC 3"]          # most worrying first, unprepared last
+    assert list(table["verdict"]) == ["red", "green", "grey"]
+    assert {"network_colour", "rules_colour", "s_n_red_value", "shape_dbic_colour"} <= set(table.columns)
+    path = tmp_path / "host.pdf"
+    with PdfPages(path) as pdf:
+        cover = Figure()
+        cover.text(.5, .5, "host cover")
+        pdf.savefig(cover)
+        figures = list(sts.report_figures(rows, title="host"))
+        for fig in figures:
+            pdf.savefig(fig)
+    assert len(figures) == 1 + 3 and path.stat().st_size > 0
+
+
+def test_report_writes_the_cards_csv(tmp_path):
+    out = sts.single_transit_report([_event(max_score=0.95, cadence_s=120.0)], {"TIC 1": _frame()},
+                                    str(tmp_path / "r.pdf"), online=False, cards_csv=str(tmp_path / "cards.csv"))
+    assert out and (tmp_path / "cards.csv").exists()
+    assert "verdict" in pd.read_csv(tmp_path / "cards.csv").columns
+
+
+def test_headerless_sheet_and_summary_images_for_a_host_page(tmp_path):
+    import io
+    rows = sts.prepare_report([_event(max_score=0.95, cadence_s=120.0)], {"TIC 1": _frame()}, online=False)
+    figures = list(sts.report_figures(rows, header=False))
+    texts = [t.get_text() for fig in figures for t in fig.texts]
+    assert not any(t.startswith("Single-transit vetting sheet") or t == "Single-transit candidates" for t in texts)
+    buffer = sts.figure_image(figures[1], io.BytesIO())
+    assert buffer.getvalue()[:4] == b"\x89PNG"
+    assert sts.CARD_COLOURS["red"] == BAD and sts.CARD_COLOURS["amber"] == GOLD

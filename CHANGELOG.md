@@ -11,6 +11,10 @@
   TOI and CTOI catalogues and the periods allowed by the other epochs.
 - Cards **Network** (score against the calibrated threshold of MORIARTY, 0.90 and 0.55 at 1200 s or more: amber below)
   and **Rules** (a priori rules and fit: red when one rejects the event); `SingleTransitEvent` has `selection` and `status`.
+- Pieces for a host report with its own identity (SHERLOCK): `prepare_report` (events, inputs and cards, most worrying
+  first), `cards_table` (one row per event with `verdict` and the colour, value and note of every card; `CARD_COLOURS`),
+  `report_figures(..., header=False)` (pages without the title line) and `figure_image` (PNG cropped to the content).
+  `single_transit_report` is built from them and takes `cards_csv`.
 
 ### Changed
 
