@@ -235,3 +235,16 @@ def test_dip_location_uses_the_target_position_not_a_centroid_pulled_by_a_bright
     res = sts.cutout_analysis(cut, _event(), star)
     assert res["location"]["offset_oot_px"] > 0.5          # the out-of-transit centroid is pulled to the neighbour
     assert sts._chip_location(res, None, star, sts.LIMITS).color == OK
+
+
+def test_dip_location_is_amber_when_a_source_away_from_the_fit_dims_more():
+    cut = _cube_with_dip(7.0, 7.0, depth=0.002)
+    size = cut["flux"].shape[1]
+    yy, xx = np.mgrid[:size, :size]
+    far = 3000.0 * np.exp(-((xx - 12.0) ** 2 + (yy - 12.0) ** 2) / (2 * 0.9 ** 2))
+    inside = np.abs(cut["time"] - T0) < DUR_H / 48
+    cut["flux"] = cut["flux"] + far[None] * (1 - 0.1 * inside[:, None, None])
+    star = Star(ra=1.0, dec=1.0, tmag=10.0)
+    res = sts.cutout_analysis(cut, _event(), star)
+    chip = sts._chip_location(res, None, star, sts.LIMITS)
+    assert chip.color == GOLD and chip.short == "elsewhere"

@@ -76,8 +76,9 @@ LIMITS = {
     "diff_offset_px": 0.5,           # dip centroid this far from the catalogue position of the target, at >= diff_sigma: red
     "diff_offset_px_soft": 0.25,     # amber
     "diff_sigma": 3.0,
-    "diff_min_snr": 3.0,             # below this S/N of the dimming in the difference image the test is not decisive
-    "diff_dipole": 0.3,              # negative lobe / peak of the difference image around the dip: image moved
+    "diff_min_snr": 5.0,             # below this S/N of the dimming in the difference image the test is not decisive (known on-target dips scatter up to 1.2 px below it)
+    "diff_dipole": 0.3,
+    "diff_far_sigma": 5.0,           # a pixel farther than FAR_PX from the dip, dimming at least this and more than the dip: amber              # negative lobe / peak of the difference image around the dip: image moved
 }
 
 
@@ -582,6 +583,9 @@ def _gauss_centroid(image, guess, radius=4.0):
     return float(p[1]), float(p[2])
 
 
+FAR_PX = 2.5                         # pixels from the dip centroid beyond which a stronger dimming is reported
+
+
 def difference_centroid(t, cube, inside, outside, t0, target, n_boot=60, seed=1):
     """Where the dimming is: centroid of the difference image against the catalogue position of the target.
 
@@ -599,7 +603,7 @@ def difference_centroid(t, cube, inside, outside, t0, target, n_boot=60, seed=1)
     dx, dy = _gauss_centroid(diff, target)
     rng = np.random.default_rng(seed)
     i_in, i_out = np.flatnonzero(inside), np.flatnonzero(outside)
-    boots, sums = [], []
+    boots, sums, images = [], [], []
     ny, nx = diff.shape
     yy, xx = np.mgrid[:ny, :nx]
     near = np.hypot(xx - dx, yy - dy) < 2
@@ -611,6 +615,7 @@ def difference_centroid(t, cube, inside, outside, t0, target, n_boot=60, seed=1)
         m_in = np.r_[np.ones(len(sel_in), bool), np.zeros(len(sel_out), bool)]
         d = _difference_image(tt, cc, m_in, ~m_in, t0)
         sums.append(np.nansum(d[near]))
+        images.append(d)
         try:
             boots.append(_gauss_centroid(d, target))
         except Exception:
@@ -625,7 +630,22 @@ def difference_centroid(t, cube, inside, outside, t0, target, n_boot=60, seed=1)
     around = np.hypot(xx - dx, yy - dy) < 3
     peak = np.nanmax(diff[around]) if around.any() else np.nan
     dipole = float(max(0.0, -np.nanmin(diff[around])) / peak) if _finite(peak) and peak > 0 else np.nan
-    return {"dipole": dipole, "x": dx, "y": dy, "oot_x": ox, "oot_y": oy, "target_x": float(target[0]), "target_y": float(target[1]),
+    # strongest dimming of the whole cutout, in units of the bootstrap scatter of each pixel: the fit only looks near
+    # the target, so a source that varies elsewhere, more than the pixels of the dip, is reported for inspection
+    far_sig = near_sig = np.nan
+    far_xy = (np.nan, np.nan)
+    if len(images) > 2:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sig_map = diff / np.nanstd(np.array(images), axis=0)
+        sig_map[~np.isfinite(sig_map)] = np.nan
+        dist = np.hypot(xx - dx, yy - dy)
+        far, close = dist > FAR_PX, dist < 2
+        if np.isfinite(sig_map[close]).any():
+            near_sig = float(np.nanmax(sig_map[close]))
+        if np.isfinite(sig_map[far]).any():
+            k = np.nanargmax(np.where(far, sig_map, np.nan))
+            far_sig, far_xy = float(sig_map.flat[k]), (float(xx.flat[k]), float(yy.flat[k]))
+    return {"far_sig": far_sig, "near_sig": near_sig, "far_x": far_xy[0], "far_y": far_xy[1], "dipole": dipole, "x": dx, "y": dy, "oot_x": ox, "oot_y": oy, "target_x": float(target[0]), "target_y": float(target[1]),
             "offset_px": offset, "offset_err_px": err, "offset_oot_px": float(np.hypot(dx - ox, dy - oy)), "snr": snr}
 
 
@@ -831,6 +851,10 @@ def _chip_location(analysis, neighbours, star, limits):
         color = GOLD
     else:
         color = OK
+    far, near = loc.get("far_sig", np.nan), loc.get("near_sig", np.nan)
+    if color == OK and _finite(far) and far >= limits["diff_far_sigma"] and (not _finite(near) or far >= near):
+        d = float(np.hypot(loc["far_x"] - loc["x"], loc["far_y"] - loc["y"]))
+        return Chip(title, value, GOLD, f"stronger dimming {d:.0f} px away ({far:.0f}σ vs {near:.0f}σ)", "elsewhere")
     short = "on target" if color == OK else (f"off {off:.1f} px" + ("" if name == "target" else f" ({name})"))
     return Chip(title, value, color, note, short)
 
