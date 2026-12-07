@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Dependencies
+
+- `exoml==1.6.0` (the calibrated MORIARTY search `search_star` and its model download; this package does not call it, SHERLOCK does).
+
 ### Added
 
 - `watson.single_transit_vetting`: a one-page vetting sheet per single-transit event and a report with a table of cards
