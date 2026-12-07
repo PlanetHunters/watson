@@ -8,7 +8,7 @@ annotated-types==0.8.0
 anyio==4.14.2
 arviz==0.21.0
 astropy==7.0.1
-astropy-iers-data==0.2026.11.30.0.36.9
+astropy-iers-data==0.2026.12.7.0.34.41
 astroquery==0.4.10
 astunparse==1.6.3
 attrs==26.1.0
@@ -19,6 +19,7 @@ beautifulsoup4==4.15.0
 blosc2==4.17.0
 bokeh==3.7.3
 botocore==1.43.117
+build==1.6.1
 celerite==0.4.3
 certifi==2025.1.31
 cffi==2.1.1
@@ -31,7 +32,7 @@ corner==2.3.0
 cryptography==51.0.1
 cycler==0.12.1
 Cython==3.0.6
-dearwatson==2.4.0
+dearwatson==2.5.0
 Deprecated==1.3.1
 distro==1.9.0
 emcee==3.1.6
@@ -126,6 +127,7 @@ Pygments==2.21.0
 pyopencl==2026.1.5
 pyparsing==2.4.7
 PyPDF2==3.0.1
+pyproject_hooks==1.3.3
 pyrr==0.10.3
 pysyzygy==0.0.2
 python-dateutil==2.9.0.post0
@@ -134,7 +136,7 @@ PyTransit==2.6.14
 pytz==2026.6
 pyvo==1.10.0
 PyYAML==6.0.1
-regex==2026.12.2
+regex==2026.12.6
 reportlab==4.4.0
 requests==2.32.3
 rich==15.0.0
