@@ -840,7 +840,7 @@ def _chip_location(analysis, neighbours, star, limits):
     note = (f"{sig:.0f}σ · " if _finite(sig) else "") + ("on target" if name == "target" else
                                                      f"{name.replace('TIC ', '')} T{tmag:.1f}")
     if _finite(snr) and snr < limits["diff_min_snr"]:
-        return Chip(title, value, GREY, f"dimming S/N {snr:.1f}: not decisive", "weak")
+        return Chip(title, value, GREY, f"S/N {snr:.1f}: not decisive", "weak")
     dipole = loc.get("dipole", np.nan)
     if _finite(dipole) and dipole >= limits["diff_dipole"]:
         return Chip(title, value, GOLD, f"image moved (negative lobe {dipole:.0%}): check by eye", "image moved")
