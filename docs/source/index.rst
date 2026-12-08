@@ -40,7 +40,8 @@ Single-transit events (for example those of MORIARTY) have their own vetting she
 events. A red card means that a mandatory filter of MORIARTY fails (rules and fit, S/N corrected for red noise,
 transit shape, distance to a long gap, background veto); an amber card, that an optional check warns (centroids,
 pointing, asteroids, neighbours, the location of the dip, other epochs) or that the network score is below its
-calibrated threshold.
+calibrated threshold. The pixel panels use local target pixel files when given (``pixels=``, for example
+SHERLOCK's ``tpfs/``) and a TESScut cutout otherwise.
 
 .. toctree::
    :maxdepth: 2

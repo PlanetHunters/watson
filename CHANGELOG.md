@@ -4,6 +4,20 @@
 
 ### Dependencies
 
+- `exoml==1.6.1` (a known transit is named before a missing S/N in the MORIARTY selection; SHERLOCK pins the same).
+
+### Single-transit sheets: local pixel files
+
+- The pixel panels and cards (mean image, out-minus-in image, own photometry, dip location) take a local target pixel file
+  when one covers the event (`pixels=` in `prepare_sheet`, `single_transit_sheet`, `prepare_report` and
+  `single_transit_report`; for example SHERLOCK's `tpfs/`), and query TESScut only for the events no local file covers.
+  A SPOC TPF has the cadence of the light curve (120 s) instead of the 200-1800 s of the full-frame images, and needs no
+  download. New helpers: `pixel_files` (index from the headers), `pixel_file_at`, `read_pixel_file`.
+- The card `FFI photometry` is now `Pixel photometry` (cards table columns `pixel_photometry_*`); its note and the panel
+  titles say where the pixels come from (`TPF 120 s`, `FFI 600 s`).
+
+### Dependencies
+
 - `exoml==1.6.0` (the calibrated MORIARTY search `search_star` and its model download; this package does not call it, SHERLOCK does).
 
 ### Added

@@ -91,4 +91,5 @@ frames, path)`: a table of cards for all the events and one sheet per event. Red
 and fit, S/N corrected for red noise, shape, distance to a long gap, background veto); amber: an optional check warns, or the network
 score is below its calibrated threshold. Amber with a `strong` note (the dip located on a neighbour, a known asteroid on the star)
 deserves a look before any follow-up. The sheets query MAST, TESScut, SkyBoT and ExoFOP when `online=True`; offline they still draw
-what the light curve allows.
+what the light curve allows. Pass `pixels=` (local target pixel files or a directory such as SHERLOCK's `tpfs/`) to draw the pixel
+panels from them, offline too; TESScut is then queried only for events that no local file covers.
