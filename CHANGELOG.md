@@ -4,6 +4,12 @@
 
 ### Dependencies
 
+- `exoml==1.6.2` (with `lcbuilder==0.28.1`): `LcbuilderHelper.correct_epoch`, which the Kepler and K2 vetting uses for the epoch,
+  moves Kepler and K2 epochs given in BJD to BKJD (it used BTJD, 2167 d off). Epochs already in mission time, as those of SHERLOCK
+  candidates, are unchanged.
+
+### Dependencies
+
 - `exoml==1.6.1` (a known transit is named before a missing S/N in the MORIARTY selection; SHERLOCK pins the same).
 
 ### Single-transit sheets: local pixel files
