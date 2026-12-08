@@ -8,7 +8,8 @@ or the network score is below its calibrated threshold; grey: not measured; blue
 - the event with the fitted box and three non-transit explanations of a dip (a step, a sinusoid, a polynomial);
 - the flux with the SPOC background added back (an over-estimated background, usually an asteroid crossing the
   background pixels, makes a dip that disappears there), the background itself, the centroids and the pointing;
-- a full-frame-image cutout (TESScut): mean image with the aperture, the neighbours of the TIC and the track of the
+- the pixels around the star (a local target pixel file when one covers the event, e.g. SHERLOCK's ``tpfs/``; else a
+  full-frame-image cutout from TESScut): mean image with the aperture, the neighbours of the TIC and the track of the
   known solar-system objects (SkyBoT), and the out-of-transit minus in-transit image, with our own photometry;
 - where the dip is (on or off the target): the sub-pixel centroid of that difference image (local linear trend per
   pixel, 2-D Gaussian fit, frame bootstrap for the error) against the out-of-transit centroid, and the catalogued star
@@ -470,7 +471,82 @@ def query_cutout(star, sector, size=15):
     if "FLUX_BKG" in data.columns.names:   # TESScut FLUX is background-subtracted: add it back, we measure our own sky
         flux = flux + np.asarray(data["FLUX_BKG"], float)
     return {"time": np.asarray(data["TIME"], float), "flux": flux,
-            "quality": np.asarray(data["QUALITY"], int), "wcs": WCS(hdu[2].header), "sector": int(sector)}
+            "quality": np.asarray(data["QUALITY"], int), "wcs": WCS(hdu[2].header), "sector": int(sector),
+            "source": "FFI", "cadence_s": _cadence_s(data["TIME"])}
+
+
+def _cadence_s(time):
+    time = np.asarray(time, float)
+    steps = np.diff(time[np.isfinite(time)])
+    steps = steps[steps > 0]
+    return float(np.median(steps) * 86400) if len(steps) else float("nan")
+
+
+def pixel_files(paths):
+    """
+    Index of local target pixel files (a SPOC TPF or a saved TESScut cutout, as SHERLOCK keeps in ``tpfs/``):
+    ``[{"path", "sector", "start", "stop"}]`` from their headers only. Files that are not TESS pixel files are skipped.
+
+    :param paths: file paths or directories (every ``*.fits`` / ``*.fits.gz`` inside, not recursive)
+    """
+    from astropy.io import fits
+    files = []
+    for path in [paths] if isinstance(paths, str) else list(paths or []):
+        if os.path.isdir(path):
+            files += sorted(os.path.join(path, n) for n in os.listdir(path) if n.endswith((".fits", ".fits.gz")))
+        else:
+            files.append(path)
+    index = []
+    for path in files:
+        try:
+            with fits.open(path, memmap=True) as hdus:
+                header = hdus[1].header
+                if "FLUX" not in hdus[1].columns.names or "TIME" not in hdus[1].columns.names:
+                    continue
+                sector = hdus[0].header.get("SECTOR")
+                index.append({"path": path, "sector": int(sector) if sector is not None else None,
+                              "start": float(header.get("TSTART", np.nan)), "stop": float(header.get("TSTOP", np.nan))})
+        except Exception as error:
+            LOG.info(f"single-transit sheet: {path} is not a pixel file ({error})")
+    return index
+
+
+def pixel_file_at(index, t0, sector=None):
+    """The entry of ``pixel_files`` that covers ``t0`` (the shortest cadence first: a TPF before an FFI cutout), else
+    the one of ``sector``, else ``None``."""
+    covering = [e for e in index or [] if _finite(e["start"]) and e["start"] <= t0 <= e["stop"]]
+    if not covering and sector is not None:
+        covering = [e for e in index or [] if e["sector"] == sector]
+    return covering[0] if covering else None
+
+
+_PIXEL_CACHE = {}
+_PIXEL_CACHE_SIZE = 2
+
+
+def read_pixel_file(path):
+    """
+    A local target pixel file as the cutout dict of ``query_cutout`` (``source`` "TPF"): time, flux with the background
+    added back, quality, WCS (from the aperture extension), sector and cadence. The last files read are kept in memory,
+    since the events of one sector share them.
+    """
+    if path in _PIXEL_CACHE:
+        return _PIXEL_CACHE[path]
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    with fits.open(path) as hdus:
+        data = hdus[1].data
+        flux = np.asarray(data["FLUX"], float)
+        if "FLUX_BKG" in data.columns.names:   # SPOC and TESScut FLUX are background-subtracted: add it back
+            flux = flux + np.asarray(data["FLUX_BKG"], float)
+        sector = hdus[0].header.get("SECTOR")
+        cutout = {"time": np.asarray(data["TIME"], float), "flux": flux, "quality": np.asarray(data["QUALITY"], int),
+                  "wcs": WCS(hdus[2].header), "sector": int(sector) if sector is not None else None,
+                  "source": "TPF", "cadence_s": _cadence_s(data["TIME"])}
+    while len(_PIXEL_CACHE) >= _PIXEL_CACHE_SIZE:
+        _PIXEL_CACHE.pop(next(iter(_PIXEL_CACHE)))
+    _PIXEL_CACHE[path] = cutout
+    return cutout
 
 
 def catalogue_matches(object_id, event, cache_dir=None, timeout=60):
@@ -557,7 +633,17 @@ def cutout_analysis(cutout, event, star):
             "time": t[near], "flux": flux[near] / np.nanmedian(flux[near]),
             "background": background[near], "depth": depth, "depth_err": depth_err,
             "peak_offset_px": float(np.hypot(peak[1] - cx, peak[0] - cy)), "wcs": cutout["wcs"],
-            "sky_mode": sky_mode, "sky_swing": float(sky_swing)}
+            "sky_mode": sky_mode, "sky_swing": float(sky_swing), "source": cutout.get("source", "FFI"),
+            "cadence_s": cutout.get("cadence_s", float("nan")), "sector": cutout.get("sector")}
+
+
+def _pixel_label(analysis):
+    """'TPF 120 s' / 'FFI 600 s' (the pixels the photometry and the images come from)."""
+    if not analysis:
+        return "pixels"
+    source = analysis.get("source", "FFI")
+    cadence = analysis.get("cadence_s")
+    return f"{source} {cadence:.0f} s" if _finite(cadence) else source
 
 
 def _difference_image(t, cube, inside, outside, t0):
@@ -808,8 +894,8 @@ def _chip_neighbours(star, neighbours, limits):
 
 def _chip_ffi(analysis):
     if analysis is None or not _finite(analysis.get("depth")):
-        return Chip("FFI photometry", "-", GREY)
-    return Chip("FFI photometry", f"{1e3 * analysis['depth']:.2f} ppt", OK, "own photometry")
+        return Chip("Pixel photometry", "-", GREY)
+    return Chip("Pixel photometry", f"{1e3 * analysis['depth']:.2f} ppt", OK, f"own photometry ({_pixel_label(analysis)})")
 
 
 def _chip_ffi_depth(analysis, event):
@@ -821,7 +907,7 @@ def _chip_ffi_depth(analysis, event):
         chip.value += f" ({100 * ratio:.0f}%)"
         chip.short = f"{100 * ratio:.0f}% (sky var.)"
         chip.color = OK if 0.6 <= ratio <= 1.5 and chip.color == OK else GOLD
-        chip.note = "per-frame sky (sky swings > dip)"
+        chip.note = f"per-frame sky (sky swings > dip; {_pixel_label(analysis)})"
         return chip
     if ratio > 2:
         chip.color = GOLD
@@ -959,7 +1045,7 @@ def _band(ax, event, hours=True):
 
 # Column labels of the summary table, short enough for one column per chip
 SHORT_TITLES = {"Shape ΔBIC": "Shape", "Gap distance": "Gaps", "Background": "Backgr.", "Centroids": "Centr.",
-                "Pointing": "Pointing", "Asteroids": "Asteroids", "Neighbours": "Neighb.", "FFI photometry": "FFI phot.",
+                "Pointing": "Pointing", "Asteroids": "Asteroids", "Neighbours": "Neighb.", "Pixel photometry": "Pixel phot.",
                 "Dip location": "Location", "TOI / CTOI": "TOI/CTOI", "Other epochs": "Epochs"}
 
 
@@ -1233,11 +1319,11 @@ def draw_sheet(inputs, limits=None, page_note=None, header=True):
                ["column", "row"], "px")
         _panel(fig, [.70, .265, .27, .045], "Pointing", _draw_series, frame, event, ["motion_x", "motion_y"],
                ["x", "y"], "px")
-        _panel(fig, [.03, .04, .15, .19], "FFI mean image", _draw_image, i.analysis, "mean", star, i.neighbours,
+        _panel(fig, [.03, .04, .15, .19], f"{_pixel_label(i.analysis)} mean image", _draw_image, i.analysis, "mean", star, i.neighbours,
                i.track)
         _panel(fig, [.19, .04, .15, .19], "Out minus in (x: dip)", _draw_image, i.analysis,
                "difference", star, i.neighbours, i.track)
-        _panel(fig, [.38, .06, .25, .17], "Own FFI photometry", _draw_ffi_curve, i.analysis, event)
+        _panel(fig, [.38, .06, .25, .17], f"Own photometry ({_pixel_label(i.analysis)})", _draw_ffi_curve, i.analysis, event)
         _panel(fig, [.70, .16, .27, .035], "Periods allowed by the other epochs", _draw_periods, i.scan, event)
         fig.text(.97, .012, "green: nothing to report · red: a mandatory filter fails · amber: an optional check warns or "
                  "the network is below its threshold · grey: not measured · blue: information", fontsize=5.5, color=MUTED, ha="right")
@@ -1253,10 +1339,12 @@ def chips_of(inputs, limits=None):
 
 # ---------------------------------------------------------------------------------------------- preparation
 def prepare_sheet(event, frame, star=None, score=None, online=True, cutout=None, neighbours=None,
-                  period_range=(1.0, 1000.0), timeout=30, cache_dir=None):
+                  period_range=(1.0, 1000.0), timeout=30, cache_dir=None, pixels=None):
     """Compute the inputs of one sheet. Never raises: what cannot be computed stays ``None``.
 
     ``star`` and ``neighbours`` can be passed when already known (a report computes them once per star).
+    ``pixels``: local target pixel files (paths, directories or a ``pixel_files`` index); the one covering the event is
+    used for the pixel panels and cards, and TESScut (online) only when none covers it. ``cutout`` overrides both.
     """
     if not isinstance(event, SingleTransitEvent):
         event = SingleTransitEvent.from_row(event)
@@ -1277,10 +1365,16 @@ def prepare_sheet(event, frame, star=None, score=None, online=True, cutout=None,
         if inputs.objects is not None and len(inputs.objects):
             inputs.track = _try("SkyBoT track", _tracks, star, inputs.objects, event, timeout)
         inputs.matches = _try("ExoFOP", catalogue_matches, event.object_id, event, cache_dir, timeout)
-        if cutout is None:
-            sector = _sector_at(frame, event.t0)
-            if sector is not None:
-                cutout = _try("TESScut", query_cutout, star, sector)
+    if cutout is None and pixels:
+        index = pixels if isinstance(pixels, list) and pixels and isinstance(pixels[0], dict) else \
+            _try("pixel files", pixel_files, pixels)
+        entry = pixel_file_at(index, event.t0, _sector_at(frame, event.t0))
+        if entry is not None:
+            cutout = _try("pixel file", read_pixel_file, entry["path"])
+    if cutout is None and online and _finite(star.ra):
+        sector = _sector_at(frame, event.t0)
+        if sector is not None:
+            cutout = _try("TESScut", query_cutout, star, sector)
     if cutout is not None:
         inputs.analysis = _try("cutout analysis", cutout_analysis, cutout, event, star)
     return inputs
@@ -1288,7 +1382,7 @@ def prepare_sheet(event, frame, star=None, score=None, online=True, cutout=None,
 
 # ---------------------------------------------------------------------------------------------- entry points
 def single_transit_sheet(event, frame, output_path, star=None, score=None, online=True, cutout=None,
-                         period_range=(1.0, 1000.0), limits=None, timeout=30, cache_dir=None):
+                         period_range=(1.0, 1000.0), limits=None, timeout=30, cache_dir=None, pixels=None):
     """Compute and write the vetting sheet of one single-transit event (PDF or PNG by extension).
 
     :param event: ``SingleTransitEvent`` (or a dict / Series row of a MORIARTY table)
@@ -1298,11 +1392,12 @@ def single_transit_sheet(event, frame, output_path, star=None, score=None, onlin
     :param score: optional (time, score) arrays of the network
     :param online: query TESScut, SkyBoT, the TIC and ExoFOP (each optional, failures only lose their panel)
     :param cutout: optional pre-fetched cutout dict (time, flux, quality, wcs) instead of TESScut
+    :param pixels: optional local target pixel files (paths or directories); TESScut only when none covers the event
     :return: the written path, or ``None`` if nothing could be written
     """
     try:
         inputs = prepare_sheet(event, frame, star=star, score=score, online=online, cutout=cutout,
-                               period_range=period_range, timeout=timeout, cache_dir=cache_dir)
+                               period_range=period_range, timeout=timeout, cache_dir=cache_dir, pixels=pixels)
         return _atomic_save(draw_sheet(inputs, limits), output_path)
     except Exception as error:
         LOG.exception(f"single-transit sheet failed for {getattr(event, 'object_id', event)}: {error}")
@@ -1310,7 +1405,7 @@ def single_transit_sheet(event, frame, output_path, star=None, score=None, onlin
 
 
 def prepare_report(events, frames, stars=None, scores=None, online=True, period_range=(1.0, 1000.0), limits=None,
-                   timeout=30, cache_dir=None, workers=4):
+                   timeout=30, cache_dir=None, workers=4, pixels=None):
     """Everything a report needs, without drawing: ``[(event, inputs, chips)]`` from the most to the least worrying.
 
     A host report (SHERLOCK) calls this once and then takes ``cards_table(rows)`` for its tables and
@@ -1321,6 +1416,8 @@ def prepare_report(events, frames, stars=None, scores=None, online=True, period_
     :param frames: {object_id: light curve DataFrame} (one per star, all its sectors)
     :param stars: optional {object_id: Star}; scores: optional {(object_id, t0): (time, score)}
     :param workers: threads for the online queries (the drawing is sequential)
+    :param pixels: optional {object_id: local target pixel files (paths or directories)}, e.g. SHERLOCK's ``tpfs/``;
+        the pixel panels use them and query TESScut only for events no local file covers
     """
     from concurrent.futures import ThreadPoolExecutor
     events = [e if isinstance(e, SingleTransitEvent) else SingleTransitEvent.from_row(e) for e in events]
@@ -1337,6 +1434,9 @@ def prepare_report(events, frames, stars=None, scores=None, online=True, period_
             if _finite(star.ra):
                 neighbours[object_id] = _try("TIC neighbours", lambda s=star: _with_separation(query_neighbours(s), s))
 
+    pixel_index = {object_id: _try("pixel files", pixel_files, paths) or []
+                   for object_id, paths in (pixels or {}).items()}
+
     def prepare(event):
         frame = frames.get(event.object_id)
         if frame is None:
@@ -1345,7 +1445,8 @@ def prepare_report(events, frames, stars=None, scores=None, online=True, period_
             return event, prepare_sheet(event, frame, star=stars.get(event.object_id), online=online,
                                         score=scores.get((event.object_id, event.t0)),
                                         neighbours=neighbours.get(event.object_id), period_range=period_range,
-                                        timeout=timeout, cache_dir=cache_dir)
+                                        timeout=timeout, cache_dir=cache_dir,
+                                        pixels=pixel_index.get(event.object_id))
         except Exception as error:
             LOG.warning(f"single-transit report: {event.object_id} {event.t0:.3f} not prepared ({error})")
             return event, None
@@ -1416,15 +1517,16 @@ def figure_image(fig, output, dpi=200):
 
 def single_transit_report(events, frames, output_path, stars=None, scores=None, online=True, title=None,
                           period_range=(1.0, 1000.0), limits=None, timeout=30, cache_dir=None, workers=4,
-                          cards_csv=None):
+                          cards_csv=None, pixels=None):
     """One PDF with the summary table of cards and a sheet per event (``prepare_report`` + ``report_figures``).
 
     :param cards_csv: optional path of the ``cards_table`` CSV
+    :param pixels: optional {object_id: local target pixel files (paths or directories)} (see ``prepare_report``)
     :return: the written path, or ``None``. A sheet that fails becomes a short page; the report is still written.
     """
     try:
         rows = prepare_report(events, frames, stars=stars, scores=scores, online=online, period_range=period_range,
-                              limits=limits, timeout=timeout, cache_dir=cache_dir, workers=workers)
+                              limits=limits, timeout=timeout, cache_dir=cache_dir, workers=workers, pixels=pixels)
         if cards_csv:
             _try("cards table", lambda: _atomic_write_text(os.path.abspath(cards_csv), cards_table(rows).to_csv(index=False)))
         directory = os.path.dirname(os.path.abspath(output_path))

@@ -330,3 +330,66 @@ def test_headerless_sheet_and_summary_images_for_a_host_page(tmp_path):
     buffer = sts.figure_image(figures[1], io.BytesIO())
     assert buffer.getvalue()[:4] == b"\x89PNG"
     assert sts.CARD_COLOURS["red"] == BAD and sts.CARD_COLOURS["amber"] == GOLD
+
+
+def _write_tpf(path, depth=DEPTH, size=11, sector=10, cadence_d=2 / 1440, ra=10.0, dec=20.0, seed=3):
+    """A small SPOC-like target pixel file: background-subtracted FLUX + FLUX_BKG, the WCS in the aperture extension."""
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    rng = np.random.default_rng(seed)
+    t = np.arange(T0 - 1.0, T0 + 1.0, cadence_d)
+    yy, xx = np.mgrid[:size, :size]
+    c = (size - 1) / 2
+    star = 5000.0 * np.exp(-((xx - c) ** 2 + (yy - c) ** 2) / (2 * 0.9 ** 2))
+    dip = 1 - depth * (np.abs(t - T0) < DUR_H / 48)
+    flux = dip[:, None, None] * star[None] + rng.normal(0, 2.0, (len(t), size, size))
+    bkg = np.full((len(t), size, size), 50.0)
+    columns = [fits.Column("TIME", "D", array=t), fits.Column("FLUX", f"{size * size}E", dim=f"({size},{size})",
+                                                               array=flux.astype(np.float32)),
+               fits.Column("FLUX_BKG", f"{size * size}E", dim=f"({size},{size})", array=bkg.astype(np.float32)),
+               fits.Column("QUALITY", "J", array=np.zeros(len(t), int))]
+    pixels = fits.BinTableHDU.from_columns(columns, name="PIXELS")
+    pixels.header["TSTART"], pixels.header["TSTOP"] = float(t[0]), float(t[-1])
+    wcs = WCS(naxis=2)
+    wcs.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    wcs.wcs.crval = [ra, dec]
+    wcs.wcs.crpix = [c + 1, c + 1]
+    wcs.wcs.cdelt = [-21 / 3600, 21 / 3600]
+    aperture = fits.ImageHDU(np.ones((size, size), np.int32), header=wcs.to_header(), name="APERTURE")
+    primary = fits.PrimaryHDU()
+    primary.header["SECTOR"] = sector
+    fits.HDUList([primary, pixels, aperture]).writeto(path)
+    return path
+
+
+def test_local_pixel_files_are_indexed_by_their_headers_and_chosen_by_time(tmp_path):
+    from astropy.io import fits
+    _write_tpf(str(tmp_path / "SPOC_120_s0010_tp.fits"))
+    fits.PrimaryHDU(np.zeros((3, 3))).writeto(str(tmp_path / "not_pixels.fits"))
+    index = sts.pixel_files(str(tmp_path))
+    assert [os.path.basename(e["path"]) for e in index] == ["SPOC_120_s0010_tp.fits"]
+    assert index[0]["sector"] == 10 and index[0]["start"] < T0 < index[0]["stop"]
+    assert sts.pixel_file_at(index, T0)["sector"] == 10
+    assert sts.pixel_file_at(index, T0 + 30) is None
+    assert sts.pixel_file_at(index, T0 + 30, sector=10)["sector"] == 10
+    cutout = sts.read_pixel_file(index[0]["path"])
+    assert cutout["source"] == "TPF" and cutout["cadence_s"] == pytest.approx(120, rel=1e-3)
+    assert np.nanmin(cutout["flux"]) > 40                                      # the background is added back
+
+
+def test_sheet_uses_a_local_pixel_file_offline_and_names_its_source(tmp_path):
+    directory = tmp_path / "tpfs"
+    directory.mkdir()
+    _write_tpf(str(directory / "SPOC_120_s0010_tp.fits"))
+    star = Star(ra=10.0, dec=20.0)
+    inputs = sts.prepare_sheet(_event(), _frame(), star=star, online=False, pixels=[str(directory)])
+    assert inputs.analysis is not None and inputs.analysis["source"] == "TPF"
+    assert inputs.analysis["depth"] == pytest.approx(DEPTH, rel=0.3)
+    chip = [c for c in sts.chips_of(inputs) if c.title == "Pixel photometry"][0]
+    assert "TPF 120 s" in chip.note
+    without = sts.prepare_sheet(_event(), _frame(), star=star, online=False)
+    assert without.analysis is None
+    rows = sts.prepare_report([_event()], {"TIC 1": _frame()}, stars={"TIC 1": star}, online=False,
+                              pixels={"TIC 1": [str(directory)]})
+    assert rows[0][1].analysis["source"] == "TPF"
+    assert "pixel_photometry_colour" in sts.cards_table(rows).columns

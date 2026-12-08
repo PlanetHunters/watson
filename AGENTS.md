@@ -245,7 +245,10 @@ every other check goes through `apply_policy`, which turns its red into amber wi
 below the calibrated threshold (0.90; 0.55 at 1200 s or more, `LIMITS`). A new check is optional unless MORIARTY rejects events
 with it; if you add a mandatory one, add its title to `MANDATORY`, the README and the CHANGELOG. A sheet never raises: wrap new
 parts in `_try`. Hosts (SHERLOCK) draw their own header, logo and target information: keep `prepare_report`,
-`cards_table`, `report_figures(header=False)` and `figure_image` free of any page identity.
+`cards_table`, `report_figures(header=False)` and `figure_image` free of any page identity. The pixel analysis reads a
+cutout dict (`time`, `flux` with the background added back, `quality`, `wcs`, `sector`, `source`, `cadence_s`) from a local
+pixel file (`read_pixel_file`, `pixels=`) or from TESScut (`query_cutout`): keep both producing the same keys, and keep the
+card title `Pixel photometry` independent of the source (the cards table columns are named after it).
 
 ## Documentation goes in the same pull request
 
