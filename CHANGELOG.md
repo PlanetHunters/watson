@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Dependencies
+
+- `exoml==1.6.1` (a known transit is named before a missing S/N in the MORIARTY selection; SHERLOCK pins the same).
+
 ### Single-transit sheets: local pixel files
 
 - The pixel panels and cards (mean image, out-minus-in image, own photometry, dip location) take a local target pixel file
