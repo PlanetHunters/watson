@@ -37,11 +37,11 @@ Deprecated==1.3.1
 distro==1.9.0
 emcee==3.1.6
 everest-pipeline==2.0.12
-exoml==1.6.2
+exoml==1.6.3
 extension-helpers==0.1
 fbpca==1.0
 flatbuffers==25.12.19
-foldedleastsquares==1.1.14
+foldedleastsquares==1.1.15
 fonttools==4.69.1
 frozenlist==1.8.0
 fsspec==2026.9.0
@@ -78,7 +78,7 @@ keras-nlp==0.21.1
 keyring==25.7.0
 kiwisolver==1.5.1
 lazy-importer==0.1.0
-lcbuilder==0.28.1
+lcbuilder==0.28.2
 libclang==18.1.1
 lightkurve==2.5.0
 llvmlite==0.44.0
