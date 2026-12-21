@@ -4,6 +4,8 @@
 
 ### Dependencies
 
+- `exoml==1.6.4`: the MORIARTY search measures the background within two durations of the event, so the `Background` card and its veto no
+  longer react to scattered light hours away from a transit.
 - `exoml==1.6.3` (with `lcbuilder==0.28.2` and `foldedleastsquares==1.1.15`): same search results, much faster work after
   the period search.
 - `exoml==1.6.2` (with `lcbuilder==0.28.1`): `LcbuilderHelper.correct_epoch`, which the Kepler and K2 vetting uses for the epoch,
