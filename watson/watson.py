@@ -195,7 +195,7 @@ class Watson:
                 star_file=None, iatson_enabled=False, iatson_inputs_save=False, gpt_enabled=False, gpt_api_key=None,
                 only_summary=False, bootstrap_scenarios=100, triceratops_bins=100, triceratops_scenarios=5,
                 triceratops_curve_file=None, triceratops_contrast_curve_file=None,
-                 triceratops_additional_stars_file=None, triceratops_sigma_mode='flux_err',
+                 triceratops_additional_stars_file=None, triceratops_sigma_mode='values_snr',
                  triceratops_ignore_ebs=False, triceratops_resolved_companion=None,
                  triceratops_ignore_background_stars=False,
                  main_fit_dir=None, odd_fit_dir=None, even_fit_dir=None,
@@ -527,7 +527,7 @@ class Watson:
         :param a_rstar: semimajor axis divided by radius of star
         :param bins: the number of bins to average the folded curve
         :param scenarios: the number of scenarios to validate
-        :param sigma_mode: the way to calculate the sigma for the validation ['flux_err' | 'binning']
+        :param sigma_mode: the way to calculate the sigma for the validation ['values_snr' | 'flux_err']
         :param contrast_curve_file: the auxiliary contrast curve file to give more information to the validation engine
         :param additional_stars_file: the additional stars to be appended to triceratops dataframe
         :param transits_mask: the mask of the transits
@@ -933,7 +933,7 @@ class Watson:
                           gpt_api_key=None, only_summary=False, bootstrap_scenarios=100, triceratops_bins=100,
                           triceratops_scenarios=5, triceratops_curve_file=None,
                           triceratops_contrast_curve_file=None,
-                           triceratops_additional_stars_file=None, triceratops_sigma_mode='flux_err',
+                           triceratops_additional_stars_file=None, triceratops_sigma_mode='values_snr',
                            triceratops_ignore_ebs=False, triceratops_resolved_companion=None,
                            triceratops_ignore_background_stars=False, sectors=None,
                            main_fit_dir=None, odd_fit_dir=None, even_fit_dir=None,

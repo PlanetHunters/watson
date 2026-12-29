@@ -1,4 +1,6 @@
 """Vetting metrics and TRICERATOPS regression tests on synthetic light curves (offline)."""
+import inspect
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -262,3 +264,8 @@ def test_execute_triceratops_supports_arbitrary_scenario_counts(tmp_path, monkey
         False,
     )
     assert captured_target["target"].u1 == pytest.approx([0.4, 0.4])
+
+
+def test_triceratops_sigma_mode_defaults_to_values_snr():
+    assert inspect.signature(Watson.vetting).parameters["triceratops_sigma_mode"].default == "values_snr"
+    assert inspect.signature(Watson.vetting_with_data).parameters["triceratops_sigma_mode"].default == "values_snr"
