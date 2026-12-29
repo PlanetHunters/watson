@@ -1090,7 +1090,8 @@ class Watson:
                     lc_df['time_folded_sec'] < 0.5 + duration_to_period / 2)]
         lc_df_secit = lc_df_secit.sort_values(by=['time_folded_sec'])
         sec_depth = 1 - lc_df_secit['flux'].dropna().median()
-        sec_depth_err = lc_df_secit['flux'].dropna().std()
+        # error of the median of the points in the secondary eclipse
+        sec_depth_err = np.sqrt(np.pi / 2) * lc_df_secit['flux'].dropna().std() / np.sqrt(max(1, lc_df_secit['flux'].count()))
         sec_depth_ppt = None
         sec_depth_err_ppt = None
         odd_depth_ppt = None
@@ -1116,9 +1117,9 @@ class Watson:
             sec_depth = 1e-6
         rad_p = (ufloat(primary_depth, primary_depth_err) * (ufloat(star_df.iloc[0]['R_star'], np.nanmax(
             [star_df.iloc[0]['R_star_uerr'], star_df.iloc[0]['R_star_lerr']])) ** 2)) ** 0.5
+        # solar radii, the unit of calculate_albedo
         rp = rad_p.n
         rp_err = rad_p.s
-        rp = LcbuilderHelper.convert_from_to(rp, u.R_sun, u.R_earth)
         # obj_id, ra, dec, R_star, R_star_lerr, R_star_uerr, M_star, M_star_lerr, M_star_uerr, Teff_star,
         # Teff_star_lerr, Teff_star_uerr, ld_a, ld_b, logg, logg_err, feh, feh_err, v, v_err, j, j_err, k, k_err, h,
         # h_err, kp

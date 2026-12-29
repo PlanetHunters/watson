@@ -2,6 +2,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from lcbuilder.star.HabitabilityCalculator import HabitabilityCalculator
 from lcbuilder.star.starinfo import StarInfo
 
 from watson.watson import Watson
@@ -49,3 +50,71 @@ def test_masked_candidates_keep_the_flux_errors_and_the_secondary(tmp_path):
         str(tmp_path), "TIC 1", lc, 3.0, 1501.0, 0.12 * 1440, 1e-2, 0.1, 10.0
     )
     assert secondary_snr > 3
+
+
+def _write_star_csv(path):
+    pd.DataFrame(
+        [
+            dict(
+                obj_id="TIC 1",
+                R_star=1.0,
+                R_star_lerr=0.05,
+                R_star_uerr=0.05,
+                M_star=1.0,
+                M_star_lerr=0.05,
+                M_star_uerr=0.05,
+                Teff_star=5772.0,
+                Teff_star_lerr=50.0,
+                Teff_star_uerr=50.0,
+                Teff=5772.0,
+                radius=1.0,
+                mass=1.0,
+            )
+        ]
+    ).to_csv(path, index=False)
+
+
+def test_albedo_units_and_secondary_depth_err(tmp_path, monkeypatch):
+    time, flux = light_curve(1e-2, 3.0, cadence_minutes=2, secondary=5e-3, noise=1e-3, seed=0)
+    lc_file = tmp_path / "lc_0.csv"
+    star_file = tmp_path / "params_star.csv"
+    pd.DataFrame(dict(time=time, flux=flux, flux_err=1e-3)).to_csv(lc_file, index=False)
+    _write_star_csv(star_file)
+
+    captured = {}
+    orig_calc_albedo = HabitabilityCalculator.calculate_albedo
+
+    def spy_albedo(self, sec_depth, sec_lerr, sec_uerr, period, p_lerr, p_uerr, m, m_l, m_u, rp, rp_l, rp_u):
+        captured["rp"] = rp
+        captured["sec_depth_err"] = sec_lerr
+        return orig_calc_albedo(
+            self, sec_depth, sec_lerr, sec_uerr, period, p_lerr, p_uerr, m, m_l, m_u, rp, rp_l, rp_u
+        )
+
+    monkeypatch.setattr(HabitabilityCalculator, "calculate_albedo", spy_albedo)
+    monkeypatch.setattr(Watson, "plot_all_folded_cadences", staticmethod(lambda *a, **k: {}))
+    monkeypatch.setattr(Watson, "plot_folded_curve", staticmethod(lambda *a, **k: (50.0, 20.0, 0.99)))
+    monkeypatch.setattr(Watson, "compute_bootstrap_fap", staticmethod(lambda *a, **k: 0.0))
+
+    Watson(str(tmp_path), str(tmp_path))._Watson__process(
+        "TIC 1",
+        3.0,
+        1501.0,
+        0.12 * 1440,
+        10.0,
+        0.05,
+        0.1,
+        8.8,
+        1,
+        str(lc_file),
+        str(tmp_path / "no.csv"),
+        str(tmp_path / "no"),
+        str(tmp_path / "no.yaml"),
+        star_file=str(star_file),
+        bootstrap_scenarios=1,
+        legacy_report=False,
+    )
+    metrics = pd.read_csv(tmp_path / "metrics.csv").set_index("metric")
+    assert captured["rp"] == pytest.approx(0.1, rel=0.05)
+    assert captured["sec_depth_err"] < 2e-4
+    assert int(metrics.loc["albedo_stat", "passed"]) == 0
