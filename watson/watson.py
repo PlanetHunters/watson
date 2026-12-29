@@ -3698,9 +3698,13 @@ class Watson:
         flux_err = flux_err if flux_err is not None else np.full(len(flux), np.nanstd(flux))
         period_grid, oversampling = LcbuilderHelper.calculate_period_grid(time, 5 * period / 6, period * 1.15, 1, star_info, 1)
         duration_grid = np.linspace(duration / 2, duration * 1.5, num=10)
+        # the candidate itself, not only the trial period closest to it
+        period_grid = np.sort(np.append(period_grid, period))
         min_period = np.nanmin(period_grid)
         if np.nanmax(duration_grid) >= min_period:
             duration_grid = np.linspace(min_period / 4, 2 * min_period / 3, num=10)
+        if np.all(np.isnan(flux_err)):
+            flux_err = None
         bls = BoxLeastSquares(time, flux, flux_err)
         result = bls.power(period_grid, duration_grid)
         power = result.power / np.nanmedian(result.power)
@@ -3711,12 +3715,11 @@ class Watson:
         indices = np.arange(len(flux))
         for i in range(bootstrap_scenarios):
             logging.info(f"Computing bootstrap FAP scenario no {i}")
+            # Only the flux is resampled: with the times resampled too, every scenario would keep the transits
             bootstrap_indices = np.random.choice(indices, size=len(flux), replace=True)
-            err = flux_err[bootstrap_indices]
-            if np.all(np.isnan(flux_err)):
-                err = None
-            bls = BoxLeastSquares(time[bootstrap_indices], flux[bootstrap_indices], err)
-            result = bls.power([period], duration_grid)
+            err = None if flux_err is None else flux_err[bootstrap_indices]
+            bls = BoxLeastSquares(time, flux[bootstrap_indices], err)
+            result = bls.power(period_grid, duration_grid)
             power = result.power / np.nanmedian(result.power)
             bootstrap_max_powers.append(np.nanmax(power))
         bootstrap_max_powers = np.array(bootstrap_max_powers)

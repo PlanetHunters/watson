@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- `Watson.compute_bootstrap_fap` resampled `time` and `flux` together and evaluated BLS on a single period `[period]`, so `power / median(power)` was always `1.0` and `bootstrap_fap` was always `0` even for pure white noise. It now resamples only the flux against the original timestamps and evaluates the full period grid (with the candidate period included).
+
 ### Dependencies
 
 - `exoml==1.6.4`: the MORIARTY search measures the background within two durations of the event, so the `Background` card and its veto no
