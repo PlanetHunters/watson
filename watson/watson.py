@@ -1890,7 +1890,10 @@ class Watson:
         plt.savefig(file_dir + "/odd_even_folded_curves.png", dpi=200)
         fig.clf()
         plt.close(fig)
-        correlation, p_value = pearsonr(bin_means_0, bin_means_1)
+        # The empty bins are dropped, and few points are not binned: compare both curves at the same phases
+        correlation = np.nan
+        if len(bin_means_0) > 1 and len(bin_means_1) > 1:
+            correlation, p_value = pearsonr(bin_means_0, np.interp(bin_centers_0, bin_centers_1, bin_means_1))
         return snr_p_t0, snr_p_2t0, correlation
 
     @staticmethod

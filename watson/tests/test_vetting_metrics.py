@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 from lcbuilder.star.HabitabilityCalculator import HabitabilityCalculator
 from lcbuilder.star.starinfo import StarInfo
+from lightkurve import TessLightCurve
 
 from watson.watson import Watson
 
@@ -118,3 +119,14 @@ def test_albedo_units_and_secondary_depth_err(tmp_path, monkeypatch):
     assert captured["rp"] == pytest.approx(0.1, rel=0.05)
     assert captured["sec_depth_err"] < 2e-4
     assert int(metrics.loc["albedo_stat", "passed"]) == 0
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_folded_curve_of_long_cadences(tmp_path, seed):
+    period = 6.5 + seed / 2
+    time, flux = light_curve(3e-3, period, seed=seed)
+    lc = TessLightCurve(time=time, flux=flux, flux_err=np.full(time.size, 5e-4))
+    snr, _, correlation = Watson.plot_folded_curve(
+        str(tmp_path), "TIC 1", lc, period, 1501.0, 0.12 * 1440, 3e-3, 0.05, 15.0
+    )
+    assert snr > 3 and -1 <= correlation <= 1
