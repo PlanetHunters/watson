@@ -2,10 +2,12 @@
 import numpy as np
 import pandas as pd
 import pytest
+import triceratops.triceratops as tr
 from lcbuilder.star.HabitabilityCalculator import HabitabilityCalculator
 from lcbuilder.star.starinfo import StarInfo
 from lightkurve import TessLightCurve
 
+import watson.watson as watson_mod
 from watson.watson import Watson
 
 pytestmark = pytest.mark.integration
@@ -174,3 +176,89 @@ def test_source_offset_applies_cos_dec(tmp_path, monkeypatch):
     )
     metrics = pd.read_csv(tmp_path / "metrics.csv").set_index("metric")
     assert metrics.loc["transit_offset_pos", "score"] == pytest.approx(true_sep_deg, rel=1e-3)
+
+
+@pytest.mark.parametrize("scenarios", (2, 6))
+def test_execute_triceratops_supports_arbitrary_scenario_counts(tmp_path, monkeypatch, scenarios):
+    time, flux = light_curve(5e-3, 3.0, cadence_minutes=30, seed=0)
+    lc_file = tmp_path / "lc_0.csv"
+    star_file = tmp_path / "params_star.csv"
+    pd.DataFrame(dict(time=time, flux=flux, flux_err=5e-4)).to_csv(lc_file, index=False)
+    _write_star_csv(star_file)
+    (tmp_path / "apertures.yaml").write_text("sectors:\n  1:\n    - [0, 0]\n")
+
+    class FakeTarget:
+        def __init__(self, ID, mission, sectors):
+            self.ID = ID
+            self.stars = pd.DataFrame([dict(ID=str(ID), Tmag=10.0, mass=1.0, rad=1.0, Teff=5772.0)])
+            self.trilegal_fname = "cached.csv"
+
+        def plot_field(self, **kwargs):
+            pass
+
+        def calc_depths(self, depth, apertures):
+            pass
+
+        def plot_fits(self, **kwargs):
+            pass
+
+    probs_df = pd.DataFrame([dict(ID=1, scenario="TP", prob=0.9), dict(ID=1, scenario="EB", prob=0.1)])
+    one_result = (
+        0.1,
+        0.01,
+        0.05,
+        0.02,
+        0.1,
+        0.05,
+        0.02,
+        probs_df,
+        np.array([1.0, 1.0]),
+        np.array([0.4, 0.4]),
+        np.array([0.2, 0.2]),
+        np.array([0.0, 0.5]),
+        np.array([0.0, 0.1]),
+    )
+    captured_target = {}
+
+    monkeypatch.setattr(
+        watson_mod.TesscutClass,
+        "get_sectors",
+        lambda self, objectname: [{"sector": 1}],
+    )
+    monkeypatch.setattr(tr, "target", FakeTarget)
+    monkeypatch.setattr(Watson, "_Watson__fetch_trilegal_once", staticmethod(lambda target: None))
+    def fake_validate_scenarios(inputs, cpus):
+        captured_target["target"] = inputs[0].target
+        return [one_result for _ in inputs]
+
+    monkeypatch.setattr(
+        Watson,
+        "_Watson__validate_scenarios",
+        staticmethod(fake_validate_scenarios),
+    )
+    monkeypatch.setattr(Watson, "plot_triceratops_output", staticmethod(lambda *a, **k: None))
+
+    Watson(str(tmp_path), str(tmp_path)).execute_triceratops(
+        1,
+        str(tmp_path),
+        "TIC 1",
+        [1],
+        str(lc_file),
+        5.0,
+        3.0,
+        1501.0,
+        0.12 * 1440,
+        0.07,
+        8.8,
+        50,
+        scenarios,
+        "values_snr",
+        None,
+        None,
+        [],
+        str(star_file),
+        False,
+        None,
+        False,
+    )
+    assert captured_target["target"].u1 == pytest.approx([0.4, 0.4])

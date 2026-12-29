@@ -9,6 +9,7 @@
 - The geometric albedo check in `Watson.__process` converted `rp` to Earth radii before calling `HabitabilityCalculator.calculate_albedo` (which expects solar radii, shrinking the albedo by ~12,000x), and used the per-point standard deviation instead of the uncertainty of the median for `sec_depth_err`. Both are now fixed.
 - `Watson.plot_folded_curve` raised `ValueError` in `pearsonr` whenever the odd and even binned curves had different lengths (common on 30-minute cadences), aborting vetting without metrics. The even curve is now interpolated onto the odd bin phases before computing the correlation.
 - Source-offset sky distances (`transit_offset_pos`) and RA offset error circles in `Watson.plot_folded_tpfs` now multiply RA differences by `cos(dec)` so offsets at high declination are not overestimated.
+- `Watson.execute_triceratops` allocated 5-row result arrays regardless of `triceratops_scenarios`, raising `IndexError` when `scenarios > 5` and diluting the averaged limb-darkening and flux-ratio arrays with zeros when `scenarios < 5`. The arrays are now sized from `len(validation_results)`.
 
 ### Dependencies
 

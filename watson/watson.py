@@ -711,11 +711,11 @@ class Watson:
         nfpp_sum = 0
         probs_total_df = None
         scenarios_num = len(validation_results[0][7])
-        star_num = np.zeros((5, scenarios_num))
-        u1 = np.zeros((5, scenarios_num))
-        u2 = np.zeros((5, scenarios_num))
-        fluxratio_EB = np.zeros((5, scenarios_num))
-        fluxratio_comp = np.zeros((5, scenarios_num))
+        star_num = np.zeros((len(validation_results), scenarios_num))
+        u1 = np.zeros((len(validation_results), scenarios_num))
+        u2 = np.zeros((len(validation_results), scenarios_num))
+        fluxratio_EB = np.zeros((len(validation_results), scenarios_num))
+        fluxratio_comp = np.zeros((len(validation_results), scenarios_num))
         target = input_n_times[0].target
         target.star_num = np.zeros(scenarios_num)
         target.u1 = np.zeros(scenarios_num)
