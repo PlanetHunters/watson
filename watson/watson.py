@@ -1453,7 +1453,8 @@ class Watson:
             logging.info('* Transit mask with P=%.2f d, T0=%.2f d, Dur=%.2f min *', transit_mask["P"],
                          transit_mask["T0"], transit_mask["D"])
             time, flux, flux_err = LcbuilderHelper.mask_transits(time, flux,  transit_mask["P"],
-                                                                 transit_mask["D"] / 60 / 24, transit_mask["T0"])
+                                                                 transit_mask["D"] / 60 / 24, transit_mask["T0"],
+                                                                 flux_err)
         lc = TessLightCurve(time=time, flux=flux, flux_err=flux_err, quality=np.zeros(len(time)))
         tpfs = []
         if os.path.exists(tpfs_dir):

@@ -1,5 +1,6 @@
 """Vetting metrics and TRICERATOPS regression tests on synthetic light curves (offline)."""
 import numpy as np
+import pandas as pd
 import pytest
 from lcbuilder.star.starinfo import StarInfo
 
@@ -30,3 +31,21 @@ def test_bootstrap_fap_tells_noise_from_transits(depth, significant):
         bootstrap_scenarios=10,
     )
     assert (fap <= 0.1) == significant
+
+
+def test_masked_candidates_keep_the_flux_errors_and_the_secondary(tmp_path):
+    time, flux = light_curve(1e-2, 3.0, secondary=4e-3)
+    lc_file = tmp_path / "lc_0.csv"
+    pd.DataFrame(dict(time=time, flux=flux, flux_err=5e-4)).to_csv(lc_file, index=False)
+    lc, _, _, _ = Watson.initialize_lc_and_tpfs(
+        "TIC 1",
+        str(lc_file),
+        str(tmp_path / "no"),
+        str(tmp_path / "no"),
+        [dict(P=7.7, T0=1503.3, D=300)],
+    )
+    assert np.all(np.isfinite(lc.flux_err.value))
+    _, secondary_snr, _ = Watson.plot_folded_curve(
+        str(tmp_path), "TIC 1", lc, 3.0, 1501.0, 0.12 * 1440, 1e-2, 0.1, 10.0
+    )
+    assert secondary_snr > 3
