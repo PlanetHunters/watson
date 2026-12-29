@@ -1200,7 +1200,7 @@ class Watson:
                     {'metric': ['transit_offset_dec'], 'score': [offset_dec], 'passed': [np.nan]}, orient='columns')], ignore_index=True)
                 metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
                     {'metric': ['transit_offset_err'], 'score': [offset_err], 'passed': [1 if offset_err < pixel_size * 3 / 3600 else np.nan]}, orient='columns')], ignore_index=True)
-                target_dist = np.sqrt((offset_ra - ra_fov) ** 2 + (offset_dec - dec_fov) ** 2)
+                target_dist = np.sqrt(((offset_ra - ra_fov) * np.cos(np.radians(dec_fov))) ** 2 + (offset_dec - dec_fov) ** 2)
                 metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
                     {'metric': ['transit_offset_pos'], 'score': [target_dist], 'passed': [int(target_dist < offset_err)]}, orient='columns')],
                                        ignore_index=True)
@@ -2712,7 +2712,8 @@ class Watson:
         ax = tpf.plot(aperture_mask=aperture)
         ax.plot([tpf.column + target_pixels[0]], [tpf.row + target_pixels[1]], marker="*", markersize=14,
                 color="blue", label='target')
-        offset_err = offset_ra_err if offset_ra_err > offset_dec_err else offset_dec_err
+        offset_ra_err_sky = offset_ra_err * np.cos(np.radians(dec))
+        offset_err = offset_ra_err_sky if offset_ra_err_sky > offset_dec_err else offset_dec_err
         offset_err = offset_err * 60 * 60
         offset_px_err = offset_err / LcbuilderHelper.mission_pixel_size(mission)
         circle1 = plt.Circle((tpf.column + offset_px[0], tpf.row + offset_px[1]),

@@ -8,6 +8,7 @@
 - `Watson.initialize_lc_and_tpfs` now passes `flux_err` to `LcbuilderHelper.mask_transits` when masking prior candidates (`transits_mask`), so flux uncertainties are preserved instead of becoming `NaN` and the secondary-eclipse SNR test stays valid for candidate >= 2.
 - The geometric albedo check in `Watson.__process` converted `rp` to Earth radii before calling `HabitabilityCalculator.calculate_albedo` (which expects solar radii, shrinking the albedo by ~12,000x), and used the per-point standard deviation instead of the uncertainty of the median for `sec_depth_err`. Both are now fixed.
 - `Watson.plot_folded_curve` raised `ValueError` in `pearsonr` whenever the odd and even binned curves had different lengths (common on 30-minute cadences), aborting vetting without metrics. The even curve is now interpolated onto the odd bin phases before computing the correlation.
+- Source-offset sky distances (`transit_offset_pos`) and RA offset error circles in `Watson.plot_folded_tpfs` now multiply RA differences by `cos(dec)` so offsets at high declination are not overestimated.
 
 ### Dependencies
 

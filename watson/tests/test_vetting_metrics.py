@@ -130,3 +130,47 @@ def test_folded_curve_of_long_cadences(tmp_path, seed):
         str(tmp_path), "TIC 1", lc, period, 1501.0, 0.12 * 1440, 3e-3, 0.05, 15.0
     )
     assert snr > 3 and -1 <= correlation <= 1
+
+
+def test_source_offset_applies_cos_dec(tmp_path, monkeypatch):
+    time, flux = light_curve(5e-3, 3.0, cadence_minutes=30, seed=0)
+    lc = TessLightCurve(time=time, flux=flux, flux_err=np.full(time.size, 5e-4))
+    star_file = tmp_path / "params_star.csv"
+    _write_star_csv(star_file)
+
+    ra_fov, dec_fov = 100.0, 66.0
+    true_sep_deg = 15.0 / 3600.0
+    offset_ra = ra_fov + true_sep_deg / np.cos(np.radians(dec_fov))
+
+    monkeypatch.setattr(Watson, "initialize_lc_and_tpfs", staticmethod(lambda *a, **k: (lc, None, None, [object()])))
+    monkeypatch.setattr(Watson, "plot_all_folded_cadences", staticmethod(lambda *a, **k: {}))
+    monkeypatch.setattr(Watson, "plot_folded_curve", staticmethod(lambda *a, **k: (20.0, 0.5, 0.99)))
+    monkeypatch.setattr(Watson, "compute_bootstrap_fap", staticmethod(lambda *a, **k: 0.0))
+    monkeypatch.setattr(
+        Watson,
+        "plot_folded_tpfs",
+        staticmethod(lambda *a, **k: (offset_ra, dec_fov, 0.006, 15.0, 10.0, 1.0, 0.1, 0.2, 0.2)),
+    )
+
+    Watson(str(tmp_path), str(tmp_path))._Watson__process(
+        "TIC 1",
+        3.0,
+        1501.0,
+        0.12 * 1440,
+        5.0,
+        0.05,
+        0.07,
+        8.8,
+        1,
+        str(tmp_path / "lc_0.csv"),
+        str(tmp_path / "no.csv"),
+        str(tmp_path / "no"),
+        str(tmp_path / "no.yaml"),
+        ra_fov=ra_fov,
+        dec_fov=dec_fov,
+        star_file=str(star_file),
+        bootstrap_scenarios=1,
+        legacy_report=False,
+    )
+    metrics = pd.read_csv(tmp_path / "metrics.csv").set_index("metric")
+    assert metrics.loc["transit_offset_pos", "score"] == pytest.approx(true_sep_deg, rel=1e-3)
