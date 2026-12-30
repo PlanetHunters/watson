@@ -85,6 +85,8 @@ to look closer, not a discovery.
 - `SocketBlockedError`, timeouts, `RemoteServiceError`: MAST or TRILEGAL did not answer. Try again later; do not loop.
 - The field of view is empty and no error is raised: `vetting_field_of_view` catches its own errors and logs them; read the log.
 - A TRICERATOPS stage that dies of memory: use fewer `cpus`.
+- `Terminating: fork() called from a process already using GNU OpenMP` and the run never ends: parallel `numba` code (`wotan`) ran
+  before `watson` was imported. Import `watson` first, or set `NUMBA_THREADING_LAYER=workqueue` before starting Python.
 
 ## Single-transit events
 

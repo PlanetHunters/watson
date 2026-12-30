@@ -37,11 +37,11 @@ Deprecated==1.3.1
 distro==1.9.0
 emcee==3.1.6
 everest-pipeline==2.0.12
-exoml==1.6.4
+exoml==1.7.0
 extension-helpers==0.1
 fbpca==1.0
 flatbuffers==26.12.11
-foldedleastsquares==1.1.15
+transitleastsquares==2.5.2
 fonttools==4.69.1
 frozenlist==1.8.0
 fsspec==2026.9.0
@@ -75,7 +75,7 @@ keras-nlp==0.21.1
 keyring==25.7.0
 kiwisolver==1.5.1
 lazy-importer==0.1.0
-lcbuilder==0.28.2
+lcbuilder==1.0.0
 libclang==18.1.1
 lightkurve==2.5.0
 llvmlite==0.44.0
@@ -171,7 +171,7 @@ urllib3==2.4.0
 webencodings==0.6.1
 Werkzeug==3.1.9
 wheel==0.48.0
-wotan==1.9
+wotan==2.1.6
 wrapt==2.5.2
 xarray==2026.9.0
 xarray-einstats==0.9.1
