@@ -1,3 +1,15 @@
+# Copyright (c) 2017 United States Government as represented by the Administrator of the National Aeronautics and Space
+# Administration. All Rights Reserved. NASA acknowledges the SETI Institute's primary role in authoring and producing the Kepler
+# Data Processing Pipeline under Cooperative Agreement Nos. NNA04CC63A, NNX07AD96A, NNX07AD98A, NNX11AI13A, NNX11AI14A, NNX13AD01A
+# & NNX13AD16A.
+#
+# This file is a Modification, derived from the Kepler Data Processing Pipeline of the NASA Ames Research Center
+# (https://github.com/nasa/kepler-pipeline), and is distributed under the NASA Open Source Agreement 1.3, not under the MIT license
+# of the rest of WATSON: see resources/NASA-OPEN-SOURCE-AGREEMENT-1.3.txt. NASA does not endorse it.
+#
+# Originator of the Modification: the authors of WATSON (PlanetHunters). Alterations, 2026-12-30: algorithms rewritten from MATLAB to
+# Python; own autoregressive fill of the gaps; saddlepoint approximation instead of the convolution in the bootstrap; size of the
+# planet from the depth instead of a transit fit; segments and cadence from the times, with settings for K2 and TESS.
 """
 The three scalars of WATSON-NET that come from the Data Validation (DV) of the Kepler pipeline, measured on a light curve of
 Kepler, K2 or TESS: the bootstrap false alarm probability, the albedo statistic and the planet effective temperature statistic.

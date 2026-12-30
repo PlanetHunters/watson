@@ -1,3 +1,11 @@
+# Copyright (c) 2017 United States Government as represented by the Administrator of the National Aeronautics and Space
+# Administration. All Rights Reserved. NASA acknowledges the SETI Institute's primary role in authoring and producing the Kepler
+# Data Processing Pipeline under Cooperative Agreement Nos. NNA04CC63A, NNX07AD96A, NNX07AD98A, NNX11AI13A, NNX11AI14A, NNX13AD01A
+# & NNX13AD16A.
+#
+# Mean transit shape (master pulse) of the Kepler Data Processing Pipeline (https://github.com/nasa/kepler-pipeline), distributed under
+# the NASA Open Source Agreement 1.3: see NASA-OPEN-SOURCE-AGREEMENT-1.3.txt. Alterations by the authors of WATSON, 2026-12-30: saved
+# as text, values unchanged.
 -3.700545043705930071e-02
 -3.981501505789489803e-01
 -5.594241752707339588e-01

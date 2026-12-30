@@ -9,6 +9,9 @@
   come from the times: new TESS sectors need no change. The metrics are the mean of five random fillings of the gaps, and every one is
   written to `dv_stats.csv`. **The WATSON-NET scores change.** The simpler methods stay as a fallback when the computation fails.
 
+- `watson/dv_stats.py` and `watson/resources/kepler_master_pulse.txt` derive from the Kepler pipeline of NASA and are under the NASA Open
+  Source Agreement 1.3 (text in `watson/resources`), with the notice and the alterations in their headers.
+
 ### Fixed
 
 - `albedo_stat` has the sign of DR25 for every mission, `(albedo - 1) / error`, as in the training of WATSON-NET, and fails above 3: only an
