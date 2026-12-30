@@ -71,6 +71,11 @@ watson/
 8. Optionally runs WATSON-NET and/or GPT-4o analysis.
 9. Writes `metrics.csv` and generates PDF report(s).
 
+`watson/__init__.py` selects the `workqueue` threading layer of `numba` (unless `NUMBA_THREADING_LAYER` is set): `wotan` >= 2 runs
+parallel kernels, and with the OpenMP layer a process forked after them is terminated when it runs one, which leaves
+`multiprocessing.Pool.map` waiting for ever. `workqueue` does not admit parallel kernels called from several threads at once, so do
+not call them from a thread pool. `watson/tests/test_fork_after_numba.py` covers it.
+
 ## Entrypoints
 
 No registered `console_scripts`. Primary usage is as a Python library.

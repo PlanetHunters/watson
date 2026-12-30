@@ -2,7 +2,7 @@ import os
 
 from lcbuilder.objectinfo.preparer.mission_data_preparer import MissionDataPreparer
 
-import foldedleastsquares
+import transitleastsquares
 import lcbuilder
 import lightkurve
 import pandas as pd
@@ -181,7 +181,7 @@ def get_neighbour_lc(neighbour_input):
         lc = lc.remove_nans()
         if neighbour_input.mission == lcbuilder.constants.MISSION_K2:
             lc = lc.to_corrector("sff").correct(windows=20)
-    fold_times = foldedleastsquares.fold(lc.time.value, neighbour_input.period,
+    fold_times = transitleastsquares.fold(lc.time.value, neighbour_input.period,
                                          neighbour_input.epoch + neighbour_input.period / 2)
     lc_df['folded_time'] = fold_times
     lc_df['flux'] = lc.flux.value

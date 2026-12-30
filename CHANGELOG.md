@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Breaking
+
+- `exoml` 1.7.0 and `lcbuilder` 1.0.0: the transit search package is upstream `transitleastsquares` 2.5.2 instead of the
+  `foldedleastsquares` fork, and `wotan` is 2.1.6.
+
 ### Added
 
 - `watson/dv_stats.py`: `bootstrap_fap`, `temp_stat` and `albedo_stat` are now measured with the algorithms of the Data Validation of the
@@ -14,6 +19,9 @@
 
 ### Fixed
 
+- The vetting no longer hangs in the pixel plots with `wotan` 2: `watson` selects the `workqueue` threading layer of `numba`, so the
+  forked workers survive (unless `NUMBA_THREADING_LAYER` is set, or parallel `numba` code ran before importing `watson`).
+- The pixel plots of the vetting no longer crash with `astropy` 8, which rejects `pandas` columns in `WCS.pixel_to_world`.
 - `albedo_stat` has the sign of DR25 for every mission, `(albedo - 1) / error`, as in the training of WATSON-NET, and fails above 3: only an
   albedo significantly above 1. The old check (`(1 - albedo) / error` of at least 3) only worked with the albedo in wrong units; with the
   right ones it failed 96 % of the confirmed planets of a sample of 350 KOIs, and the new one none.

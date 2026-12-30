@@ -14,7 +14,6 @@ import io
 from astroquery.mast import TesscutClass
 from exoml.iatson.IATSON_planet import IATSON_planet
 from exoml.ml.model.base_model import HyperParams
-from foldedleastsquares.stats import spectra
 from lcbuilder.objectinfo.preparer.mission_data_preparer import MissionDataPreparer
 from lcbuilder.star.starinfo import StarInfo
 from openai import OpenAI
@@ -33,7 +32,7 @@ import warnings
 from itertools import chain
 import PIL
 import batman
-import foldedleastsquares
+import transitleastsquares
 import lcbuilder
 import lightkurve
 from lightkurve import MPLSTYLE, KeplerLightCurve
@@ -1082,8 +1081,8 @@ class Watson:
         lc_df['time'] = lc.time.value
         lc_df['flux'] = lc.flux.value
         lc_df['flux_err'] = lc.flux_err.value
-        lc_df['time_folded'] = foldedleastsquares.fold(lc_df['time'].to_numpy(), period, t0 + period / 2)
-        lc_df['time_folded_sec'] = foldedleastsquares.fold(lc_df['time'].to_numpy(), period, t0)
+        lc_df['time_folded'] = transitleastsquares.fold(lc_df['time'].to_numpy(), period, t0 + period / 2)
+        lc_df['time_folded_sec'] = transitleastsquares.fold(lc_df['time'].to_numpy(), period, t0)
         lc_df_it = lc_df[(lc_df['time_folded'] > 0.5 - duration_to_period / 2) & (
                     lc_df['time_folded'] < 0.5 + duration_to_period / 2)]
         lc_df_it = lc_df_it.sort_values(by=['time_folded'])
@@ -1473,7 +1472,7 @@ class Watson:
                 tpf = TessTargetPixelFile(tpfs_dir + "/" + tpf_file) if mission == lcbuilder.constants.MISSION_TESS else \
                     KeplerTargetPixelFile(tpfs_dir + "/" + tpf_file)
                 for transit_mask in transits_mask:
-                    mask = foldedleastsquares.transit_mask(tpf.time.value, transit_mask["P"], transit_mask["D"] / 60 / 24,
+                    mask = transitleastsquares.transit_mask(tpf.time.value, transit_mask["P"], transit_mask["D"] / 60 / 24,
                                                            transit_mask["T0"])
                     new_tpf = tpf[~mask]
                     new_tpf.path = tpf.path
@@ -2064,7 +2063,7 @@ class Watson:
         lc_df = pd.DataFrame(columns=['time', 'time_folded', 'flux'])
         lc_df['time'] = time
         lc_df['flux'] = flux
-        lc_df['time_folded'] = foldedleastsquares.fold(lc_df['time'].to_numpy(), period, epoch + period / 2)
+        lc_df['time_folded'] = transitleastsquares.fold(lc_df['time'].to_numpy(), period, epoch + period / 2)
         lc_df = lc_df.sort_values(by=['time_folded'], ascending=True)
         lc_it = lc_df[(lc_df['time_folded'] > 0.5 - duration_to_period / 2) &
                       (lc_df['time_folded'] < 0.5 + duration_to_period / 2)]
@@ -2344,7 +2343,7 @@ class Watson:
                 mask_nans = np.isnan(time * pixel_flux)
                 time = time[~mask_nans]
                 if len(time) > 0:
-                    folded_time = foldedleastsquares.core.fold(time, period, epoch + period / 2)
+                    folded_time = transitleastsquares.core.fold(time, period, epoch + period / 2)
                     pixel_flux = pixel_flux[~mask_nans]
                     pixel_flux, _ = LcbuilderHelper.detrend(time, pixel_flux, duration * 4, check_cadence=True, method="biweight")
                     lc_df = pd.DataFrame(columns=['time', 'flux', 'time_folded'])
@@ -2392,7 +2391,7 @@ class Watson:
         core_flux = np.zeros((tpf.shape[0]))
         halo_flux = np.zeros((tpf.shape[0]))
         duration_to_period = duration / period
-        folded_time = foldedleastsquares.core.fold(tpf.time.value, period, epoch + period / 2)
+        folded_time = transitleastsquares.core.fold(tpf.time.value, period, epoch + period / 2)
         for i in np.arange(0, tpf.shape[1]):
             for j in np.arange(0, tpf.shape[2]):
                 pixel_flux = tpf.flux[:, i, j].value
@@ -2444,7 +2443,7 @@ class Watson:
         """
         df = lc_data[(lc_data['time'] >= tpf.time.value[0]) & (lc_data['time'] <= tpf.time.value[-1])].dropna()
         time = df["time"].to_numpy()
-        df['time_folded'] = foldedleastsquares.fold(time, period, epoch + period / 2)
+        df['time_folded'] = transitleastsquares.fold(time, period, epoch + period / 2)
         dif = time[1:] - time[:-1]
         jumps = np.where(np.abs(dif) > 0.1)[0]
         jumps = np.append(jumps, len(df))
@@ -2473,7 +2472,7 @@ class Watson:
         df['x_shift'] = df['motion_x'] - df['centroids_x'] + target_px[1]
         df['y_shift'] = df['motion_y'] - df['centroids_y'] + target_px[0]
         shift_coords = np.array([[coord.ra.value, coord.dec.value] for coord in
-                                 wcs.pixel_to_world(df['x_shift'], df['y_shift'])])
+                                 wcs.pixel_to_world(df['x_shift'].to_numpy(), df['y_shift'].to_numpy())])
         if len(shift_coords) == 0:
             return [], [], []
         shift_ra = shift_coords[:, 0] - ra
@@ -2581,7 +2580,7 @@ class Watson:
                 og_halo_flux_list.append(results_fold[index][3][2])
         og_df = pd.DataFrame(columns=['time', 'time_folded', 'core_flux', 'halo_flux', 'og_flux'])
         og_df['time'] = list(chain.from_iterable(og_time_list))
-        og_df['time_folded'] = foldedleastsquares.fold(og_df['time'].to_numpy(), period, epoch + period / 2)
+        og_df['time_folded'] = transitleastsquares.fold(og_df['time'].to_numpy(), period, epoch + period / 2)
         og_df['core_flux'] = list(chain.from_iterable(og_core_flux_list))
         og_df['halo_flux'] = list(chain.from_iterable(og_halo_flux_list))
         og_df['og_flux'] = og_df['halo_flux'] - og_df['core_flux']
@@ -2629,7 +2628,7 @@ class Watson:
         centroid_coords_df['centroids_ra'] = list(chain.from_iterable(centroids_offsets_ra_list))
         centroid_coords_df['centroids_dec'] = list(chain.from_iterable(centroids_offsets_dec_list))
         centroid_coords_df['time'] = list(chain.from_iterable(centroids_offsets_time_list))
-        centroid_coords_df['time_folded'] = foldedleastsquares.fold(centroid_coords_df['time'].to_numpy(), period, epoch + period / 2)
+        centroid_coords_df['time_folded'] = transitleastsquares.fold(centroid_coords_df['time'].to_numpy(), period, epoch + period / 2)
         centroid_coords_df.to_csv(file_dir + '/centroids.csv')
         centroid_coords_df = centroid_coords_df.sort_values(by=['time_folded'], ascending=True)
         centroid_coords_df = centroid_coords_df[(centroid_coords_df['time_folded'] > 0.5 - duration_to_period * 3) &
@@ -2879,7 +2878,7 @@ class Watson:
                     duration_to_period = duration / period
                     lc_df = pd.DataFrame(columns=['time', 'time_folded', 'flux', 'flux_err'])
                     lc_df['time'] = lc.time.value
-                    lc_df['time_folded'] = foldedleastsquares.core.fold(lc.time.value, period, epoch + period / 2)
+                    lc_df['time_folded'] = transitleastsquares.core.fold(lc.time.value, period, epoch + period / 2)
                     lc_df['flux'] = lc.flux.value
                     lc_df['flux_err'] = lc.flux_err.value
                     lc_df = lc_df.sort_values(by=['time_folded'], ascending=True)
@@ -3132,7 +3131,7 @@ class Watson:
         @params bin_err_mode: either 'bin' or 'flux_err' for flux_err std.
         @return: the drawn axis and the computed bins
         """
-        time = foldedleastsquares.core.fold(lc.time.value, period, epoch + period / 2)
+        time = transitleastsquares.core.fold(lc.time.value, period, epoch + period / 2)
         sort_args = np.argsort(time)
         time = time[sort_args]
         flux = lc.flux.value[sort_args]
