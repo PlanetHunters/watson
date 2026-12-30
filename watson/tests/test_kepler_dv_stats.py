@@ -1,5 +1,4 @@
 """The statistics of the Kepler Data Validation (watson/kepler_dv_stats.py) against cases with a known answer (offline)."""
-import inspect
 import logging
 
 import numpy as np
@@ -70,19 +69,19 @@ def test_only_kepler_long_cadence_is_accepted():
     assert not K.is_kepler_long_cadence("KIC", time[0] + np.arange(5000) * K.CADENCE / 30)  # short cadence
 
 
-def test_other_missions_fall_back_with_a_warning(tmp_path, caplog):
+def test_other_missions_use_the_methods_of_watson(tmp_path, caplog):
     pd.DataFrame(dict(time=np.arange(1500, 1520, 0.02), flux=1.0)).to_csv(tmp_path / "lc.csv", index=False)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         assert Watson.compute_kepler_dv_stats(str(tmp_path), "TIC 1", str(tmp_path / "lc.csv"), 3.0, 1501.0, 120, 1.0,
                                               pd.DataFrame([dict()])) is None
-    assert "Kepler long-cadence" in caplog.text and not (tmp_path / "kepler_dv_stats.csv").exists()
+    assert "Not Kepler long cadence" in caplog.text and not (tmp_path / "kepler_dv_stats.csv").exists()
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("mode", ("watson", "kepler"))
-def test_the_mode_decides_what_the_metrics_have(tmp_path, monkeypatch, mode):
+def test_the_metrics_of_a_kepler_star_come_from_the_curve_before_the_detrending(tmp_path, monkeypatch):
     time, flux, _ = kepler_curve(1e-3, 5e-4)
-    pd.DataFrame(dict(time=time, flux=flux, flux_err=NOISE)).to_csv(tmp_path / "lc.csv", index=False)
+    pd.DataFrame(dict(time=time, flux=flux, flux_err=NOISE)).to_csv(tmp_path / "lc_0.csv", index=False)
+    pd.DataFrame(dict(time=time, flux=kepler_curve(1e-3)[1], flux_err=NOISE)).to_csv(tmp_path / "lc_2.csv", index=False)
     star = {"M_star": 1.0, "R_star": 1.0, "Teff_star": 5772.0, "radius": 1.0, "mass": 1.0, "logg_err": 0.05}
     star.update({f"{k}_{e}": v for k, v in (("M_star", .05), ("R_star", .05), ("Teff_star", 100.)) for e in ("lerr", "uerr")})
     pd.DataFrame([star]).to_csv(tmp_path / "star.csv", index=False)
@@ -90,22 +89,12 @@ def test_the_mode_decides_what_the_metrics_have(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(Watson, "plot_folded_curve", staticmethod(lambda *a, **k: (50.0, 20.0, 0.99)))
     monkeypatch.setattr(Watson, "compute_bootstrap_fap", staticmethod(lambda *a, **k: 0.5))
     Watson(str(tmp_path), str(tmp_path))._Watson__process(
-        "KIC 1", PERIOD, EPOCH, WIDTH * K.CADENCE * 1440, 1.0, 0.05, 0.03, 20.0, 1, str(tmp_path / "lc.csv"),
+        "KIC 1", PERIOD, EPOCH, WIDTH * K.CADENCE * 1440, 1.0, 0.05, 0.03, 20.0, 2, str(tmp_path / "lc_2.csv"),
         str(tmp_path / "no.csv"), str(tmp_path / "no"), str(tmp_path / "no.yaml"), star_file=str(tmp_path / "star.csv"),
-        legacy_report=False, dv_stats_mode=mode)
+        legacy_report=False)
     metrics = pd.read_csv(tmp_path / "metrics.csv").set_index("metric")
-    assert (tmp_path / "kepler_dv_stats.csv").exists() == (mode == "kepler")
-    if mode == "kepler":
-        rows = pd.read_csv(tmp_path / "kepler_dv_stats.csv")
-        for name in ("bootstrap_fap", "temp_stat", "albedo_stat"):
-            assert metrics.loc[name, "score"] == pytest.approx(rows[name].mean())
-        assert metrics.loc["albedo_stat", "score"] > 3 and int(metrics.loc["albedo_stat", "passed"]) == 0
-    else:
-        assert metrics.loc["bootstrap_fap", "score"] == 0.5
-
-
-def test_the_default_mode_is_the_one_of_watson_and_a_wrong_one_is_an_error(tmp_path):
-    for call in (Watson.vetting, Watson.vetting_with_data):
-        assert inspect.signature(call).parameters["dv_stats_mode"].default == "watson"
-    with pytest.raises(ValueError, match="dv_stats_mode"):
-        Watson(str(tmp_path), str(tmp_path)).vetting("KIC 1", 1.0, 1.0, 60, 1.0, 0.1, [1], dv_stats_mode="dr25")
+    rows = pd.read_csv(tmp_path / "kepler_dv_stats.csv")
+    for name in ("bootstrap_fap", "temp_stat", "albedo_stat"):
+        assert metrics.loc[name, "score"] == pytest.approx(rows[name].mean())
+    # the secondary is only in the curve before the detrending
+    assert metrics.loc["albedo_stat", "score"] > 3 and int(metrics.loc["albedo_stat", "passed"]) == 0

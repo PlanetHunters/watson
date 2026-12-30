@@ -284,3 +284,4 @@ def test_only_an_albedo_above_one_fails(tmp_path, monkeypatch, secondary, passed
         str(tmp_path / "no"), str(tmp_path / "no.yaml"), star_file=str(tmp_path / "params_star.csv"), legacy_report=False)
     metrics = pd.read_csv(tmp_path / "metrics.csv").set_index("metric")
     assert int(metrics.loc["albedo_stat", "passed"]) == passed
+    assert (metrics.loc["albedo_stat", "score"] > 3) == (not passed)  # the sign of DR25

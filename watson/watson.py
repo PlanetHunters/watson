@@ -65,6 +65,7 @@ from scipy.stats import pearsonr
 from watson import constants
 import pandas as pd
 import os
+import re
 
 from watson.neighbours import CreateStarCsvInput, create_star_csv, NeighbourInput, get_neighbour_lc
 from watson.report import Report
@@ -199,8 +200,7 @@ class Watson:
                  triceratops_ignore_ebs=False, triceratops_resolved_companion=None,
                  triceratops_ignore_background_stars=False,
                  main_fit_dir=None, odd_fit_dir=None, even_fit_dir=None,
-                 triceratops_external_lc_files=None, triceratops_filt_lcs=None, legacy_report=False,
-                 dv_stats_mode='watson'):
+                 triceratops_external_lc_files=None, triceratops_filt_lcs=None, legacy_report=False):
         """
         Launches the whole vetting procedure that ends up with a validation report
         :param id: the target star id
@@ -241,13 +241,7 @@ class Watson:
         :param even_fit_dir: directory containing allesfitter results for even transits only
         :param legacy_report: whether to build the old portrait report (one page per single transit, plus a summary
         report) instead of the compact landscape one. The landscape report ignores ``only_summary``.
-        :param dv_stats_mode: how bootstrap_fap, temp_stat and albedo_stat are measured. 'watson' (default): the methods of
-        WATSON, for any mission. 'kepler': the algorithms of the Kepler DR25 Data Validation, whose values trained WATSON-NET,
-        with their sign (an albedo_stat above 3 fails). Only for Kepler long cadence and with the PDCSAP flux in ``lc_file``;
-        any other data falls back to 'watson' with a warning
         """
-        if dv_stats_mode not in ('watson', 'kepler'):
-            raise ValueError(f"dv_stats_mode has to be 'watson' or 'kepler', not {dv_stats_mode!r}")
         logging.info("------------------")
         logging.info("Candidate info")
         logging.info("------------------")
@@ -330,8 +324,7 @@ class Watson:
                                                                              main_fit_dir=main_fit_dir,
                                                                              odd_fit_dir=odd_fit_dir,
                                                                              even_fit_dir=even_fit_dir,
-                                                                             legacy_report=legacy_report,
-                                                                             dv_stats_mode=dv_stats_mode)
+                                                                             legacy_report=legacy_report)
             finally:
                 if triceratops_process is not None:
                     triceratops_process.join()
@@ -945,8 +938,7 @@ class Watson:
                            triceratops_ignore_ebs=False, triceratops_resolved_companion=None,
                            triceratops_ignore_background_stars=False, sectors=None,
                            main_fit_dir=None, odd_fit_dir=None, even_fit_dir=None,
-                           triceratops_external_lc_files=None, triceratops_filt_lcs=None, legacy_report=False,
-                           dv_stats_mode='watson'):
+                           triceratops_external_lc_files=None, triceratops_filt_lcs=None, legacy_report=False):
         """
         Same than vetting but receiving a candidate dataframe and a star dataframe with one row each.
         :param candidate_df: the candidate dataframe containing id, period, t0, transits and sectors data.
@@ -964,7 +956,6 @@ class Watson:
         :param main_fit_dir: directory containing allesfitter results for the main fit (all transits)
         :param odd_fit_dir: directory containing allesfitter results for odd transits only
         :param even_fit_dir: directory containing allesfitter results for even transits only
-        :param dv_stats_mode: 'watson' or 'kepler', see ``vetting``
         """
         if transits_mask is None:
             transits_mask = []
@@ -1011,7 +1002,7 @@ class Watson:
                           triceratops_external_lc_files=triceratops_external_lc_files,
                           triceratops_filt_lcs=triceratops_filt_lcs,
                           main_fit_dir=main_fit_dir, odd_fit_dir=odd_fit_dir, even_fit_dir=even_fit_dir,
-                          legacy_report=legacy_report, dv_stats_mode=dv_stats_mode)
+                          legacy_report=legacy_report)
         except Exception as e:
             traceback.print_exc()
 
@@ -1020,7 +1011,7 @@ class Watson:
                   transits_list=None, transits_mask=None, sectors=None, star_file=None, iatson_enabled=False,
                   iatson_inputs_save=False, gpt_enabled=False, gpt_api_key=None, only_summary=False,
                   bootstrap_scenarios=100, main_fit_dir=None, odd_fit_dir=None, even_fit_dir=None,
-                  legacy_report=True, dv_stats_mode='watson'):
+                  legacy_report=True):
         """
         Performs the analysis to generate PNGs and Transits Validation Report.
         :param id: the target star id
@@ -1052,7 +1043,6 @@ class Watson:
         :param main_fit_dir: directory containing allesfitter results for the main fit (all transits)
         :param odd_fit_dir: directory containing allesfitter results for odd transits only
         :param even_fit_dir: directory containing allesfitter results for even transits only
-        :param dv_stats_mode: 'watson' or 'kepler', see ``vetting``
         """
         logging.info("Running Transit Plots")
         lc, lc_data, lc_data_norm, tpfs = Watson.initialize_lc_and_tpfs(id, lc_file, lc_data_file, tpfs_dir,
@@ -1158,19 +1148,17 @@ class Watson:
             planet_eq_temp, planet_eq_temp_low_err, planet_eq_temp_up_err,
             planet_eff_temp, planet_eff_temp_low_err, planet_eff_temp_up_err
         )
-        albedo_stat = habitability_calculator.calculate_albedo_stat(albedo, albedo_low_err, albedo_up_err)
-        # (1 - albedo) / error: it fails only when the albedo is significantly above 1, more than a planet can reflect
-        albedo_passed = int(albedo_stat >= -3)
+        # The sign of the Kepler DR25 Data Validation, which trained WATSON-NET: positive when the albedo is above 1
+        albedo_stat = -habitability_calculator.calculate_albedo_stat(albedo, albedo_low_err, albedo_up_err)
         kepler_stats = Watson.compute_kepler_dv_stats(self.data_dir, id, lc_file, period, t0, duration, depth, star_df,
-                                                      transits_mask, cpus) if dv_stats_mode == 'kepler' else None
+                                                      transits_mask, cpus)
         if kepler_stats is not None:
             # NaN when DR25 would have no value (no star or no secondary): WATSON-NET reads it as 0, as in its training
             temp_stat, albedo_stat = kepler_stats['temp_stat'], kepler_stats['albedo_stat']
-            albedo_passed = int(not albedo_stat > 3)
         metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
             {'metric': ['temp_stat'], 'score': [temp_stat], 'passed': [int(not temp_stat > 3)]}, orient='columns')], ignore_index=True)
         metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
-            {'metric': ['albedo_stat'], 'score': [albedo_stat], 'passed': [albedo_passed]}, orient='columns')], ignore_index=True)
+            {'metric': ['albedo_stat'], 'score': [albedo_stat], 'passed': [int(not albedo_stat > 3)]}, orient='columns')], ignore_index=True)
         snrs = Watson.plot_all_folded_cadences(self.data_dir, mission_prefix, mission, target_id, lc, sectors, period,
                                                t0, duration, primary_depth, rp_rstar, a_rstar, transits_mask, cpus)
         if len(snrs.values()) > 0:
@@ -3714,14 +3702,16 @@ class Watson:
         :param cpus: number of cpus to be used
         :param seeds: number of random fillings
         :return: a dict with bootstrap_fap, temp_stat and albedo_stat, or None when the data are not Kepler long cadence or the
-        computation fails, with a warning
+        computation fails (with the error in the log)
         """
         try:
             from watson import kepler_dv_stats
-            lc_df = pd.read_csv(lc_file)
+            # SHERLOCK numbers its curves: 0 is the one before the detrending, the one that the algorithms expect
+            original_file = re.sub(r'lc_\d+\.csv$', 'lc_0.csv', lc_file)
+            lc_df = pd.read_csv(original_file if os.path.exists(original_file) else lc_file)
             _, mission_prefix, _ = MissionDataPreparer.parse_object_id(id)
             if not kepler_dv_stats.is_kepler_long_cadence(mission_prefix, lc_df['time']):
-                logging.warning("dv_stats_mode='kepler' needs Kepler long-cadence data: using the statistics of WATSON")
+                logging.info("Not Kepler long cadence: bootstrap FAP, temperature and albedo with the simpler methods of WATSON")
                 return None
             star = star_df.iloc[0]
             error = lambda key: np.nanmax([np.abs(star.get(key + '_lerr', np.nan)), np.abs(star.get(key + '_uerr', np.nan)), 0])

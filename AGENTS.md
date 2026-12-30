@@ -230,13 +230,13 @@ check a property that does not depend on the clock (see `test_fov_pixels.py`).
 ## The statistics of the Kepler Data Validation
 
 WATSON-NET was trained with three scalars of the DR25 Data Validation: the bootstrap FAP and the temperature and albedo statistics.
-`dv_stats_mode='kepler'` measures them with `watson/kepler_dv_stats.py`, a port of the public source of the Kepler pipeline, instead
-of the simpler methods of `Watson.__process`. What to know before touching it:
+On Kepler long cadence `Watson.__process` measures them with `watson/kepler_dv_stats.py`, a port of the public source of the Kepler
+pipeline; any other data still uses the simpler methods of WATSON, whose temperature statistic is not equivalent. What to know before touching it:
 
-- **The sign of `albedo_stat` differs between the modes**: `(A - 1) / error` in DR25 and in `'kepler'` (above 3 fails), `(1 - A) / error`
-  in `HabitabilityCalculator` and in `'watson'` (below -3 fails).
+- **`albedo_stat` has the sign of DR25 for every mission**, `(A - 1) / error`: above 3 fails. `HabitabilityCalculator` of `lcbuilder` returns
+  the opposite sign and `Watson.__process` changes it.
 - It only knows the quarters, the cadence and the trial durations of the Kepler prime mission, and wants the PDCSAP flux, not a
-  detrended curve. Anything else falls back to `'watson'` with a warning (`Watson.compute_kepler_dv_stats`).
+  detrended curve: with the numbered curves of SHERLOCK it reads `lc_0.csv` (`Watson.compute_kepler_dv_stats`).
 - The gaps are filled with a random draw, so the values move with the seed: the metrics are the mean of five seeds, and
   `kepler_dv_stats.csv` has every one. Look at it when a score is close to a threshold.
 - Validated on 350 KOIs not used to write it, with the catalogue star and size: Spearman with DR25 of 0.975 (MES), 0.63 (temperature)

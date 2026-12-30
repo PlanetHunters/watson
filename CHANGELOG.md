@@ -4,17 +4,16 @@
 
 ### Added
 
-- `dv_stats_mode='kepler'` in `Watson.vetting` and `Watson.vetting_with_data`: `bootstrap_fap`, `temp_stat` and `albedo_stat` measured
-  on Kepler long-cadence light curves with the algorithms of the Kepler DR25 Data Validation (new module `watson/kepler_dv_stats.py`),
-  the values that trained WATSON-NET. They keep the sign of DR25 (`albedo_stat` above 3 fails), are the mean of five random fillings of
-  the gaps, and every one is written to `kepler_dv_stats.csv`. The default, `'watson'`, does not change; other missions and short
-  cadence fall back to it with a warning.
+- `watson/kepler_dv_stats.py`: on Kepler long-cadence light curves, `bootstrap_fap`, `temp_stat` and `albedo_stat` are now measured with
+  the algorithms of the Kepler DR25 Data Validation, whose values trained WATSON-NET. They are the mean of five random fillings of the
+  gaps, and every one is written to `kepler_dv_stats.csv`. The WATSON-NET scores of Kepler candidates change. TESS, K2 and Kepler short
+  cadence keep the simpler methods of WATSON.
 
 ### Fixed
 
-- The `albedo_stat` check of `metrics.csv` and the report passes from -3 instead of 3: the statistic is `(1 - albedo) / error`, so only an
-  albedo significantly above 1 fails. The old limit only worked with the albedo in wrong units; with the right ones it failed 96 % of
-  the confirmed planets of a sample of 350 KOIs, and the new one none.
+- `albedo_stat` has the sign of DR25 for every mission, `(albedo - 1) / error`, as in the training of WATSON-NET, and fails above 3: only an
+  albedo significantly above 1. The old check (`(1 - albedo) / error` of at least 3) only worked with the albedo in wrong units; with the
+  right ones it failed 96 % of the confirmed planets of a sample of 350 KOIs, and the new one none.
 - `Watson.compute_bootstrap_fap` resampled `time` and `flux` together and evaluated BLS on a single period `[period]`, so `power / median(power)` was always `1.0` and `bootstrap_fap` was always `0` even for pure white noise. It now resamples only the flux against the original timestamps and evaluates the full period grid (with the candidate period included).
 - `Watson.initialize_lc_and_tpfs` now passes `flux_err` to `LcbuilderHelper.mask_transits` when masking prior candidates (`transits_mask`), so flux uncertainties are preserved instead of becoming `NaN` and the secondary-eclipse SNR test stays valid for candidate >= 2.
 - The geometric albedo check in `Watson.__process` converted `rp` to Earth radii before calling `HabitabilityCalculator.calculate_albedo` (which expects solar radii, shrinking the albedo by ~12,000x), and used the per-point standard deviation instead of the uncertainty of the median for `sec_depth_err`. Both are now fixed.

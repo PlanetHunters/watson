@@ -68,7 +68,7 @@ Useful options: `transits_list` (a list of `{'t0':..., 'depth':..., 'depth_err':
 - `<id>_transits_validation_report.pdf`: **the report**, landscape and compact (verdict and signal, WATSON-NET and TRICERATOPS, source
   offset and centroids, every single transit as a thumbnail, detailed sheets only for the flagged transits). The separate
   `*_summary.pdf` and one PNG per transit no longer exist (they do with `legacy_report=True`).
-- `metrics.csv`: the checks and whether they passed. With `dv_stats_mode='kepler'` (Kepler long cadence, PDCSAP flux) the bootstrap FAP and
+- `metrics.csv`: the checks and whether they passed. With Kepler long cadence (give the PDCSAP flux) the bootstrap FAP and
   the temperature and albedo statistics are measured as in the Kepler DR25 Data Validation, what WATSON-NET was trained with, and
   `kepler_dv_stats.csv` has the values of every random filling of the gaps. `triceratops/`: the TRICERATOPS output, `triceratops/validation.csv` has the FPP
   and NFPP of every scenario and their mean. `folded_cadences.png`, `odd_even_folded_curves.png`, `transit_depths.png`: plots that the
