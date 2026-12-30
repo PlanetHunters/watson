@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `dv_stats_mode='kepler'` in `Watson.vetting` and `Watson.vetting_with_data`: `bootstrap_fap`, `temp_stat` and `albedo_stat` measured
+  on Kepler long-cadence light curves with the algorithms of the Kepler DR25 Data Validation (new module `watson/kepler_dv_stats.py`),
+  the values that trained WATSON-NET. They keep the sign of DR25 (`albedo_stat` above 3 fails), are the mean of five random fillings of
+  the gaps, and every one is written to `kepler_dv_stats.csv`. The default, `'watson'`, does not change; other missions and short
+  cadence fall back to it with a warning.
+
 ### Fixed
 
 - `Watson.compute_bootstrap_fap` resampled `time` and `flux` together and evaluated BLS on a single period `[period]`, so `power / median(power)` was always `1.0` and `bootstrap_fap` was always `0` even for pure white noise. It now resamples only the flux against the original timestamps and evaluates the full period grid (with the candidate period included).
