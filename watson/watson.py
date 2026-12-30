@@ -65,6 +65,7 @@ from scipy.stats import pearsonr
 from watson import constants
 import pandas as pd
 import os
+import re
 
 from watson.neighbours import CreateStarCsvInput, create_star_csv, NeighbourInput, get_neighbour_lc
 from watson.report import Report
@@ -195,7 +196,7 @@ class Watson:
                 star_file=None, iatson_enabled=False, iatson_inputs_save=False, gpt_enabled=False, gpt_api_key=None,
                 only_summary=False, bootstrap_scenarios=100, triceratops_bins=100, triceratops_scenarios=5,
                 triceratops_curve_file=None, triceratops_contrast_curve_file=None,
-                 triceratops_additional_stars_file=None, triceratops_sigma_mode='flux_err',
+                 triceratops_additional_stars_file=None, triceratops_sigma_mode='values_snr',
                  triceratops_ignore_ebs=False, triceratops_resolved_companion=None,
                  triceratops_ignore_background_stars=False,
                  main_fit_dir=None, odd_fit_dir=None, even_fit_dir=None,
@@ -527,7 +528,7 @@ class Watson:
         :param a_rstar: semimajor axis divided by radius of star
         :param bins: the number of bins to average the folded curve
         :param scenarios: the number of scenarios to validate
-        :param sigma_mode: the way to calculate the sigma for the validation ['flux_err' | 'binning']
+        :param sigma_mode: the way to calculate the sigma for the validation ['values_snr' | 'flux_err']
         :param contrast_curve_file: the auxiliary contrast curve file to give more information to the validation engine
         :param additional_stars_file: the additional stars to be appended to triceratops dataframe
         :param transits_mask: the mask of the transits
@@ -711,11 +712,11 @@ class Watson:
         nfpp_sum = 0
         probs_total_df = None
         scenarios_num = len(validation_results[0][7])
-        star_num = np.zeros((5, scenarios_num))
-        u1 = np.zeros((5, scenarios_num))
-        u2 = np.zeros((5, scenarios_num))
-        fluxratio_EB = np.zeros((5, scenarios_num))
-        fluxratio_comp = np.zeros((5, scenarios_num))
+        star_num = np.zeros((len(validation_results), scenarios_num))
+        u1 = np.zeros((len(validation_results), scenarios_num))
+        u2 = np.zeros((len(validation_results), scenarios_num))
+        fluxratio_EB = np.zeros((len(validation_results), scenarios_num))
+        fluxratio_comp = np.zeros((len(validation_results), scenarios_num))
         target = input_n_times[0].target
         target.star_num = np.zeros(scenarios_num)
         target.u1 = np.zeros(scenarios_num)
@@ -933,7 +934,7 @@ class Watson:
                           gpt_api_key=None, only_summary=False, bootstrap_scenarios=100, triceratops_bins=100,
                           triceratops_scenarios=5, triceratops_curve_file=None,
                           triceratops_contrast_curve_file=None,
-                           triceratops_additional_stars_file=None, triceratops_sigma_mode='flux_err',
+                           triceratops_additional_stars_file=None, triceratops_sigma_mode='values_snr',
                            triceratops_ignore_ebs=False, triceratops_resolved_companion=None,
                            triceratops_ignore_background_stars=False, sectors=None,
                            main_fit_dir=None, odd_fit_dir=None, even_fit_dir=None,
@@ -1090,7 +1091,8 @@ class Watson:
                     lc_df['time_folded_sec'] < 0.5 + duration_to_period / 2)]
         lc_df_secit = lc_df_secit.sort_values(by=['time_folded_sec'])
         sec_depth = 1 - lc_df_secit['flux'].dropna().median()
-        sec_depth_err = lc_df_secit['flux'].dropna().std()
+        # error of the median of the points in the secondary eclipse
+        sec_depth_err = np.sqrt(np.pi / 2) * lc_df_secit['flux'].dropna().std() / np.sqrt(max(1, lc_df_secit['flux'].count()))
         sec_depth_ppt = None
         sec_depth_err_ppt = None
         odd_depth_ppt = None
@@ -1116,9 +1118,9 @@ class Watson:
             sec_depth = 1e-6
         rad_p = (ufloat(primary_depth, primary_depth_err) * (ufloat(star_df.iloc[0]['R_star'], np.nanmax(
             [star_df.iloc[0]['R_star_uerr'], star_df.iloc[0]['R_star_lerr']])) ** 2)) ** 0.5
+        # solar radii, the unit of calculate_albedo
         rp = rad_p.n
         rp_err = rad_p.s
-        rp = LcbuilderHelper.convert_from_to(rp, u.R_sun, u.R_earth)
         # obj_id, ra, dec, R_star, R_star_lerr, R_star_uerr, M_star, M_star_lerr, M_star_uerr, Teff_star,
         # Teff_star_lerr, Teff_star_uerr, ld_a, ld_b, logg, logg_err, feh, feh_err, v, v_err, j, j_err, k, k_err, h,
         # h_err, kp
@@ -1146,11 +1148,17 @@ class Watson:
             planet_eq_temp, planet_eq_temp_low_err, planet_eq_temp_up_err,
             planet_eff_temp, planet_eff_temp_low_err, planet_eff_temp_up_err
         )
-        albedo_stat = habitability_calculator.calculate_albedo_stat(albedo, albedo_low_err, albedo_up_err)
+        # The sign of the Kepler DR25 Data Validation, which trained WATSON-NET: positive when the albedo is above 1
+        albedo_stat = -habitability_calculator.calculate_albedo_stat(albedo, albedo_low_err, albedo_up_err)
+        dv_stats = Watson.compute_dv_stats(self.data_dir, id, lc_file, period, t0, duration, depth, star_df,
+                                                      transits_mask, cpus)
+        if dv_stats is not None:
+            # NaN when DR25 would have no value (no star or no secondary): WATSON-NET reads it as 0, as in its training
+            temp_stat, albedo_stat = dv_stats['temp_stat'], dv_stats['albedo_stat']
         metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
-            {'metric': ['temp_stat'], 'score': [temp_stat], 'passed': [int(temp_stat <= 3)]}, orient='columns')], ignore_index=True)
+            {'metric': ['temp_stat'], 'score': [temp_stat], 'passed': [int(not temp_stat > 3)]}, orient='columns')], ignore_index=True)
         metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
-            {'metric': ['albedo_stat'], 'score': [albedo_stat], 'passed': [int(albedo_stat >= 3)]}, orient='columns')], ignore_index=True)
+            {'metric': ['albedo_stat'], 'score': [albedo_stat], 'passed': [int(not albedo_stat > 3)]}, orient='columns')], ignore_index=True)
         snrs = Watson.plot_all_folded_cadences(self.data_dir, mission_prefix, mission, target_id, lc, sectors, period,
                                                t0, duration, primary_depth, rp_rstar, a_rstar, transits_mask, cpus)
         if len(snrs.values()) > 0:
@@ -1199,7 +1207,7 @@ class Watson:
                     {'metric': ['transit_offset_dec'], 'score': [offset_dec], 'passed': [np.nan]}, orient='columns')], ignore_index=True)
                 metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
                     {'metric': ['transit_offset_err'], 'score': [offset_err], 'passed': [1 if offset_err < pixel_size * 3 / 3600 else np.nan]}, orient='columns')], ignore_index=True)
-                target_dist = np.sqrt((offset_ra - ra_fov) ** 2 + (offset_dec - dec_fov) ** 2)
+                target_dist = np.sqrt(((offset_ra - ra_fov) * np.cos(np.radians(dec_fov))) ** 2 + (offset_dec - dec_fov) ** 2)
                 metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
                     {'metric': ['transit_offset_pos'], 'score': [target_dist], 'passed': [int(target_dist < offset_err)]}, orient='columns')],
                                        ignore_index=True)
@@ -1218,9 +1226,12 @@ class Watson:
                 metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
                     {'metric': ['centroids_dec_snr'], 'score': [centroids_dec_snr], 'passed': [int(np.abs(centroids_dec_snr) < 3)] }, orient='columns')],
                                        ignore_index=True)
-        bootstrap_fap = Watson.compute_bootstrap_fap(lc.time.value, lc.flux.value, period, duration / 60 / 24,
-                                     StarInfo(radius=star_df.iloc[0]['radius'], mass=star_df.iloc[0]['mass']),
-                                     lc.flux_err.value, bootstrap_scenarios=bootstrap_scenarios)
+        if dv_stats is not None and np.isfinite(dv_stats['bootstrap_fap']):
+            bootstrap_fap = dv_stats['bootstrap_fap']
+        else:
+            bootstrap_fap = Watson.compute_bootstrap_fap(lc.time.value, lc.flux.value, period, duration / 60 / 24,
+                                         StarInfo(radius=star_df.iloc[0]['radius'], mass=star_df.iloc[0]['mass']),
+                                         lc.flux_err.value, bootstrap_scenarios=bootstrap_scenarios)
         metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
             {'metric': ['bootstrap_fap'], 'score': [bootstrap_fap], 'passed': [int(bootstrap_fap <= 0.1)]},
             orient='columns')], ignore_index=True)
@@ -1453,7 +1464,8 @@ class Watson:
             logging.info('* Transit mask with P=%.2f d, T0=%.2f d, Dur=%.2f min *', transit_mask["P"],
                          transit_mask["T0"], transit_mask["D"])
             time, flux, flux_err = LcbuilderHelper.mask_transits(time, flux,  transit_mask["P"],
-                                                                 transit_mask["D"] / 60 / 24, transit_mask["T0"])
+                                                                 transit_mask["D"] / 60 / 24, transit_mask["T0"],
+                                                                 flux_err)
         lc = TessLightCurve(time=time, flux=flux, flux_err=flux_err, quality=np.zeros(len(time)))
         tpfs = []
         if os.path.exists(tpfs_dir):
@@ -1888,7 +1900,10 @@ class Watson:
         plt.savefig(file_dir + "/odd_even_folded_curves.png", dpi=200)
         fig.clf()
         plt.close(fig)
-        correlation, p_value = pearsonr(bin_means_0, bin_means_1)
+        # The empty bins are dropped, and few points are not binned: compare both curves at the same phases
+        correlation = np.nan
+        if len(bin_means_0) > 1 and len(bin_means_1) > 1:
+            correlation, p_value = pearsonr(bin_means_0, np.interp(bin_centers_0, bin_centers_1, bin_means_1))
         return snr_p_t0, snr_p_2t0, correlation
 
     @staticmethod
@@ -2707,7 +2722,8 @@ class Watson:
         ax = tpf.plot(aperture_mask=aperture)
         ax.plot([tpf.column + target_pixels[0]], [tpf.row + target_pixels[1]], marker="*", markersize=14,
                 color="blue", label='target')
-        offset_err = offset_ra_err if offset_ra_err > offset_dec_err else offset_dec_err
+        offset_ra_err_sky = offset_ra_err * np.cos(np.radians(dec))
+        offset_err = offset_ra_err_sky if offset_ra_err_sky > offset_dec_err else offset_dec_err
         offset_err = offset_err * 60 * 60
         offset_px_err = offset_err / LcbuilderHelper.mission_pixel_size(mission)
         circle1 = plt.Circle((tpf.column + offset_px[0], tpf.row + offset_px[1]),
@@ -3669,6 +3685,47 @@ class Watson:
             logging.exception("Exception found when generating Field Of View plots")
 
     @staticmethod
+    def compute_dv_stats(data_dir, id, lc_file, period, t0, duration, depth, star_df, transits_mask=None, cpus=1,
+                                seeds=5):
+        """
+        The bootstrap FAP and the temperature and albedo statistics as the Data Validation of the Kepler pipeline measures
+        them, for Kepler, K2 and TESS: the mean of several random fillings of the gaps. Every one is written to ``dv_stats.csv``.
+        :param data_dir: the directory to write to
+        :param id: the target star id
+        :param lc_file: the file containing the curve (PDCSAP flux)
+        :param period: the period of the candidate in days
+        :param t0: the epoch in days, in the time system of the curve
+        :param duration: the duration of the transit in minutes
+        :param depth: the depth of the transit in ppts
+        :param star_df: the dataframe of the star file
+        :param transits_mask: array with shape [{P:period, T0:t0, D:d}, ...] of the other signals of the star
+        :param cpus: number of cpus to be used
+        :param seeds: number of random fillings
+        :return: a dict with bootstrap_fap, temp_stat and albedo_stat, or None when the computation fails (with the error in the
+        log), for instance with too few points
+        """
+        try:
+            from watson import dv_stats
+            # SHERLOCK numbers its curves: 0 is the one before the detrending, the one that the algorithms expect
+            original_file = re.sub(r'lc_\d+\.csv$', 'lc_0.csv', lc_file)
+            lc_df = pd.read_csv(original_file if os.path.exists(original_file) else lc_file)
+            _, mission_prefix, _ = MissionDataPreparer.parse_object_id(id)
+            star = star_df.iloc[0]
+            error = lambda key: np.nanmax([np.abs(star.get(key + '_lerr', np.nan)), np.abs(star.get(key + '_uerr', np.nan)), 0])
+            rows = dv_stats.dv_statistics(
+                lc_df['time'].to_numpy(), lc_df['flux'].to_numpy(), period, t0, duration / 60 / 24, depth * 1000,
+                dict(teff=star['Teff_star'], teff_err=error('Teff_star'), radius=star['R_star'], radius_err=error('R_star'),
+                     mass=star['M_star'], logg_err=star.get('logg_err')),
+                [(mask['P'], mask['T0'], mask['D'] / 60 / 24) for mask in transits_mask or []], seeds, cpus or 1,
+                {'KIC': dv_stats.KEPLER, 'EPIC': dv_stats.K2}.get(mission_prefix, dv_stats.TESS))
+            stats_df = pd.DataFrame(rows)
+            stats_df.to_csv(data_dir + '/dv_stats.csv', index=False)
+            return stats_df[['bootstrap_fap', 'temp_stat', 'albedo_stat']].mean().to_dict()
+        except Exception:
+            logging.exception("The Data Validation statistics failed: using the simpler methods of WATSON")
+            return None
+
+    @staticmethod
     def compute_bootstrap_fap(time, flux, period, duration, star_info, flux_err=None, bootstrap_scenarios=100):
         """Compute bootstrap false alarm probability by resampling.
 
@@ -3698,9 +3755,13 @@ class Watson:
         flux_err = flux_err if flux_err is not None else np.full(len(flux), np.nanstd(flux))
         period_grid, oversampling = LcbuilderHelper.calculate_period_grid(time, 5 * period / 6, period * 1.15, 1, star_info, 1)
         duration_grid = np.linspace(duration / 2, duration * 1.5, num=10)
+        # the candidate itself, not only the trial period closest to it
+        period_grid = np.sort(np.append(period_grid, period))
         min_period = np.nanmin(period_grid)
         if np.nanmax(duration_grid) >= min_period:
             duration_grid = np.linspace(min_period / 4, 2 * min_period / 3, num=10)
+        if np.all(np.isnan(flux_err)):
+            flux_err = None
         bls = BoxLeastSquares(time, flux, flux_err)
         result = bls.power(period_grid, duration_grid)
         power = result.power / np.nanmedian(result.power)
@@ -3711,12 +3772,11 @@ class Watson:
         indices = np.arange(len(flux))
         for i in range(bootstrap_scenarios):
             logging.info(f"Computing bootstrap FAP scenario no {i}")
+            # Only the flux is resampled: with the times resampled too, every scenario would keep the transits
             bootstrap_indices = np.random.choice(indices, size=len(flux), replace=True)
-            err = flux_err[bootstrap_indices]
-            if np.all(np.isnan(flux_err)):
-                err = None
-            bls = BoxLeastSquares(time[bootstrap_indices], flux[bootstrap_indices], err)
-            result = bls.power([period], duration_grid)
+            err = None if flux_err is None else flux_err[bootstrap_indices]
+            bls = BoxLeastSquares(time, flux[bootstrap_indices], err)
+            result = bls.power(period_grid, duration_grid)
             power = result.power / np.nanmedian(result.power)
             bootstrap_max_powers.append(np.nanmax(power))
         bootstrap_max_powers = np.array(bootstrap_max_powers)

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Added
+
+- `watson/dv_stats.py`: `bootstrap_fap`, `temp_stat` and `albedo_stat` are now measured with the algorithms of the Data Validation of the
+  Kepler pipeline, whose DR25 values trained WATSON-NET, on Kepler, K2 and TESS light curves of any cadence. The cadence and the segments
+  come from the times: new TESS sectors need no change. The metrics are the mean of five random fillings of the gaps, and every one is
+  written to `dv_stats.csv`. **The WATSON-NET scores change.** The simpler methods stay as a fallback when the computation fails.
+
+- `watson/dv_stats.py` and `watson/resources/kepler_master_pulse.txt` derive from the Kepler pipeline of NASA and are under the NASA Open
+  Source Agreement 1.3 (text in `watson/resources`), with the notice and the alterations in their headers.
+
+### Fixed
+
+- `albedo_stat` has the sign of DR25 for every mission, `(albedo - 1) / error`, as in the training of WATSON-NET, and fails above 3: only an
+  albedo significantly above 1. The old check (`(1 - albedo) / error` of at least 3) only worked with the albedo in wrong units; with the
+  right ones it failed 96 % of the confirmed planets of a sample of 350 KOIs, and the new one none.
+- `Watson.compute_bootstrap_fap` resampled `time` and `flux` together and evaluated BLS on a single period `[period]`, so `power / median(power)` was always `1.0` and `bootstrap_fap` was always `0` even for pure white noise. It now resamples only the flux against the original timestamps and evaluates the full period grid (with the candidate period included).
+- `Watson.initialize_lc_and_tpfs` now passes `flux_err` to `LcbuilderHelper.mask_transits` when masking prior candidates (`transits_mask`), so flux uncertainties are preserved instead of becoming `NaN` and the secondary-eclipse SNR test stays valid for candidate >= 2.
+- The geometric albedo check in `Watson.__process` converted `rp` to Earth radii before calling `HabitabilityCalculator.calculate_albedo` (which expects solar radii, shrinking the albedo by ~12,000x), and used the per-point standard deviation instead of the uncertainty of the median for `sec_depth_err`. Both are now fixed.
+- `Watson.plot_folded_curve` raised `ValueError` in `pearsonr` whenever the odd and even binned curves had different lengths (common on 30-minute cadences), aborting vetting without metrics. The even curve is now interpolated onto the odd bin phases before computing the correlation.
+- Source-offset sky distances (`transit_offset_pos`) and RA offset error circles in `Watson.plot_folded_tpfs` now multiply RA differences by `cos(dec)` so offsets at high declination are not overestimated.
+- `Watson.execute_triceratops` allocated 5-row result arrays regardless of `triceratops_scenarios`, raising `IndexError` when `scenarios > 5` and diluting the averaged limb-darkening and flux-ratio arrays with zeros when `scenarios < 5`. The arrays are now sized from `len(validation_results)`.
+- `Watson.vetting` and `Watson.vetting_with_data` now default `triceratops_sigma_mode` to `'values_snr'` (matching `sherlockpipe.vet`), instead of `'flux_err'` which passed the single-point uncertainty rather than the binned uncertainty to TRICERATOPS. Updated the `execute_triceratops` docstring accordingly.
+
 ### Dependencies
 
 - `exoml==1.6.4`: the MORIARTY search measures the background within two durations of the event, so the `Background` card and its veto no

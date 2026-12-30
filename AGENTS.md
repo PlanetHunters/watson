@@ -33,6 +33,7 @@ watson/
 ├── watson.py                    # Core class (~2700 lines)
 ├── report.py                    # PDF report generation
 ├── single_transit_vetting.py    # Sheets and card report of single-transit events (MORIARTY)
+├── dv_stats.py                  # Data Validation statistics for WATSON-NET (Kepler, K2, TESS)
 ├── neighbours.py                # Neighbour star catalog queries
 ├── data_validation_report/
 │   └── DvrPreparer.py          # Download official DV reports
@@ -225,6 +226,23 @@ threads free every worker starts one per core and they wait for one another (the
 1200 x 169, took 1.7 s on a busy machine and 8 ms with one thread). `test_scenario_workers.py` walks the code and fails for a
 `Pool` without an initializer. Do not assert seconds in a test: compare with the alternative measured in the same process, or
 check a property that does not depend on the clock (see `test_fov_pixels.py`).
+
+## The statistics of the Data Validation
+
+WATSON-NET was trained with three scalars of the Kepler DR25 Data Validation: the bootstrap FAP and the temperature and albedo
+statistics. `watson/dv_stats.py`, a port of the public source of the Kepler pipeline, measures them for every mission; the simpler
+methods of `Watson.__process` are only the fallback when it fails (the log has the error). What to know before touching it:
+
+- **`albedo_stat` has the sign of DR25**, `(A - 1) / error`: above 3 fails. `HabitabilityCalculator` of `lcbuilder` returns the opposite
+  sign and `Watson.__process` changes it. Do not feed the network with the other one.
+- The cadence and the segments (sectors, orbits) come from the times: **do not add a calendar of sectors**. Only Kepler, a finished
+  mission, has the limits of its quarters written, because cutting at its monthly pauses made the values worse. What differs between
+  missions is in `KEPLER`, `K2` and `TESS`.
+- It wants the PDCSAP flux, not a detrended curve: with the numbered curves of SHERLOCK it reads `lc_0.csv`.
+- The gaps are filled with a random draw, so the values move with the seed: the metrics are the mean of five seeds, and `dv_stats.csv`
+  has every one. Look at it when a score is close to a threshold.
+- The comparisons with DR25 and with the SPOC reports are in the docstring of the module. In TESS the scale is right and the order of
+  the signals is only roughly reproduced: a TESS score of WATSON-NET is not equivalent to a Kepler one. K2 was not compared.
 
 ## The field-of-view figure
 
