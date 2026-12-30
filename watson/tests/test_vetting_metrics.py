@@ -269,3 +269,18 @@ def test_execute_triceratops_supports_arbitrary_scenario_counts(tmp_path, monkey
 def test_triceratops_sigma_mode_defaults_to_values_snr():
     assert inspect.signature(Watson.vetting).parameters["triceratops_sigma_mode"].default == "values_snr"
     assert inspect.signature(Watson.vetting_with_data).parameters["triceratops_sigma_mode"].default == "values_snr"
+
+
+@pytest.mark.parametrize("secondary, passed", ((0.0, 1), (5e-3, 0)))
+def test_only_an_albedo_above_one_fails(tmp_path, monkeypatch, secondary, passed):
+    time, flux = light_curve(1e-2, 3.0, cadence_minutes=2, secondary=secondary, noise=1e-3)
+    pd.DataFrame(dict(time=time, flux=flux, flux_err=1e-3)).to_csv(tmp_path / "lc_0.csv", index=False)
+    _write_star_csv(tmp_path / "params_star.csv")
+    monkeypatch.setattr(Watson, "plot_all_folded_cadences", staticmethod(lambda *a, **k: {}))
+    monkeypatch.setattr(Watson, "plot_folded_curve", staticmethod(lambda *a, **k: (50.0, 20.0, 0.99)))
+    monkeypatch.setattr(Watson, "compute_bootstrap_fap", staticmethod(lambda *a, **k: 0.0))
+    Watson(str(tmp_path), str(tmp_path))._Watson__process(
+        "TIC 1", 3.0, 1501.0, 0.12 * 1440, 10.0, 0.05, 0.1, 8.8, 1, str(tmp_path / "lc_0.csv"), str(tmp_path / "no.csv"),
+        str(tmp_path / "no"), str(tmp_path / "no.yaml"), star_file=str(tmp_path / "params_star.csv"), legacy_report=False)
+    metrics = pd.read_csv(tmp_path / "metrics.csv").set_index("metric")
+    assert int(metrics.loc["albedo_stat", "passed"]) == passed

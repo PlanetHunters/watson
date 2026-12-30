@@ -1159,7 +1159,8 @@ class Watson:
             planet_eff_temp, planet_eff_temp_low_err, planet_eff_temp_up_err
         )
         albedo_stat = habitability_calculator.calculate_albedo_stat(albedo, albedo_low_err, albedo_up_err)
-        albedo_passed = int(albedo_stat >= 3)
+        # (1 - albedo) / error: it fails only when the albedo is significantly above 1, more than a planet can reflect
+        albedo_passed = int(albedo_stat >= -3)
         kepler_stats = Watson.compute_kepler_dv_stats(self.data_dir, id, lc_file, period, t0, duration, depth, star_df,
                                                       transits_mask, cpus) if dv_stats_mode == 'kepler' else None
         if kepler_stats is not None:

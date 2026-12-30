@@ -234,7 +234,7 @@ WATSON-NET was trained with three scalars of the DR25 Data Validation: the boots
 of the simpler methods of `Watson.__process`. What to know before touching it:
 
 - **The sign of `albedo_stat` differs between the modes**: `(A - 1) / error` in DR25 and in `'kepler'` (above 3 fails), `(1 - A) / error`
-  in `HabitabilityCalculator` and in `'watson'`.
+  in `HabitabilityCalculator` and in `'watson'` (below -3 fails).
 - It only knows the quarters, the cadence and the trial durations of the Kepler prime mission, and wants the PDCSAP flux, not a
   detrended curve. Anything else falls back to `'watson'` with a warning (`Watson.compute_kepler_dv_stats`).
 - The gaps are filled with a random draw, so the values move with the seed: the metrics are the mean of five seeds, and
