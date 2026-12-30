@@ -4,10 +4,10 @@
 
 ### Added
 
-- `watson/kepler_dv_stats.py`: on Kepler long-cadence light curves, `bootstrap_fap`, `temp_stat` and `albedo_stat` are now measured with
-  the algorithms of the Kepler DR25 Data Validation, whose values trained WATSON-NET. They are the mean of five random fillings of the
-  gaps, and every one is written to `kepler_dv_stats.csv`. The WATSON-NET scores of Kepler candidates change. TESS, K2 and Kepler short
-  cadence keep the simpler methods of WATSON.
+- `watson/dv_stats.py`: `bootstrap_fap`, `temp_stat` and `albedo_stat` are now measured with the algorithms of the Data Validation of the
+  Kepler pipeline, whose DR25 values trained WATSON-NET, on Kepler, K2 and TESS light curves of any cadence. The cadence and the segments
+  come from the times: new TESS sectors need no change. The metrics are the mean of five random fillings of the gaps, and every one is
+  written to `dv_stats.csv`. **The WATSON-NET scores change.** The simpler methods stay as a fallback when the computation fails.
 
 ### Fixed
 

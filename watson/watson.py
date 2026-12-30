@@ -1150,11 +1150,11 @@ class Watson:
         )
         # The sign of the Kepler DR25 Data Validation, which trained WATSON-NET: positive when the albedo is above 1
         albedo_stat = -habitability_calculator.calculate_albedo_stat(albedo, albedo_low_err, albedo_up_err)
-        kepler_stats = Watson.compute_kepler_dv_stats(self.data_dir, id, lc_file, period, t0, duration, depth, star_df,
+        dv_stats = Watson.compute_dv_stats(self.data_dir, id, lc_file, period, t0, duration, depth, star_df,
                                                       transits_mask, cpus)
-        if kepler_stats is not None:
+        if dv_stats is not None:
             # NaN when DR25 would have no value (no star or no secondary): WATSON-NET reads it as 0, as in its training
-            temp_stat, albedo_stat = kepler_stats['temp_stat'], kepler_stats['albedo_stat']
+            temp_stat, albedo_stat = dv_stats['temp_stat'], dv_stats['albedo_stat']
         metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
             {'metric': ['temp_stat'], 'score': [temp_stat], 'passed': [int(not temp_stat > 3)]}, orient='columns')], ignore_index=True)
         metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
@@ -1226,8 +1226,8 @@ class Watson:
                 metrics_df = pd.concat([metrics_df, pd.DataFrame.from_dict(
                     {'metric': ['centroids_dec_snr'], 'score': [centroids_dec_snr], 'passed': [int(np.abs(centroids_dec_snr) < 3)] }, orient='columns')],
                                        ignore_index=True)
-        if kepler_stats is not None and np.isfinite(kepler_stats['bootstrap_fap']):
-            bootstrap_fap = kepler_stats['bootstrap_fap']
+        if dv_stats is not None and np.isfinite(dv_stats['bootstrap_fap']):
+            bootstrap_fap = dv_stats['bootstrap_fap']
         else:
             bootstrap_fap = Watson.compute_bootstrap_fap(lc.time.value, lc.flux.value, period, duration / 60 / 24,
                                          StarInfo(radius=star_df.iloc[0]['radius'], mass=star_df.iloc[0]['mass']),
@@ -3685,46 +3685,44 @@ class Watson:
             logging.exception("Exception found when generating Field Of View plots")
 
     @staticmethod
-    def compute_kepler_dv_stats(data_dir, id, lc_file, period, t0, duration, depth, star_df, transits_mask=None, cpus=1,
+    def compute_dv_stats(data_dir, id, lc_file, period, t0, duration, depth, star_df, transits_mask=None, cpus=1,
                                 seeds=5):
         """
-        The bootstrap FAP and the temperature and albedo statistics as the Kepler DR25 Data Validation measured them, the mean
-        of several random fillings of the gaps. The value of every one is written to ``kepler_dv_stats.csv``.
+        The bootstrap FAP and the temperature and albedo statistics as the Data Validation of the Kepler pipeline measures
+        them, for Kepler, K2 and TESS: the mean of several random fillings of the gaps. Every one is written to ``dv_stats.csv``.
         :param data_dir: the directory to write to
         :param id: the target star id
-        :param lc_file: the file containing the curve (PDCSAP flux, time in BKJD)
+        :param lc_file: the file containing the curve (PDCSAP flux)
         :param period: the period of the candidate in days
-        :param t0: the epoch in days (BKJD)
+        :param t0: the epoch in days, in the time system of the curve
         :param duration: the duration of the transit in minutes
         :param depth: the depth of the transit in ppts
         :param star_df: the dataframe of the star file
         :param transits_mask: array with shape [{P:period, T0:t0, D:d}, ...] of the other signals of the star
         :param cpus: number of cpus to be used
         :param seeds: number of random fillings
-        :return: a dict with bootstrap_fap, temp_stat and albedo_stat, or None when the data are not Kepler long cadence or the
-        computation fails (with the error in the log)
+        :return: a dict with bootstrap_fap, temp_stat and albedo_stat, or None when the computation fails (with the error in the
+        log), for instance with too few points
         """
         try:
-            from watson import kepler_dv_stats
+            from watson import dv_stats
             # SHERLOCK numbers its curves: 0 is the one before the detrending, the one that the algorithms expect
             original_file = re.sub(r'lc_\d+\.csv$', 'lc_0.csv', lc_file)
             lc_df = pd.read_csv(original_file if os.path.exists(original_file) else lc_file)
             _, mission_prefix, _ = MissionDataPreparer.parse_object_id(id)
-            if not kepler_dv_stats.is_kepler_long_cadence(mission_prefix, lc_df['time']):
-                logging.info("Not Kepler long cadence: bootstrap FAP, temperature and albedo with the simpler methods of WATSON")
-                return None
             star = star_df.iloc[0]
             error = lambda key: np.nanmax([np.abs(star.get(key + '_lerr', np.nan)), np.abs(star.get(key + '_uerr', np.nan)), 0])
-            rows = kepler_dv_stats.kepler_dv_statistics(
+            rows = dv_stats.dv_statistics(
                 lc_df['time'].to_numpy(), lc_df['flux'].to_numpy(), period, t0, duration / 60 / 24, depth * 1000,
                 dict(teff=star['Teff_star'], teff_err=error('Teff_star'), radius=star['R_star'], radius_err=error('R_star'),
                      mass=star['M_star'], logg_err=star.get('logg_err')),
-                [(mask['P'], mask['T0'], mask['D'] / 60 / 24) for mask in transits_mask or []], seeds, cpus or 1)
+                [(mask['P'], mask['T0'], mask['D'] / 60 / 24) for mask in transits_mask or []], seeds, cpus or 1,
+                {'KIC': dv_stats.KEPLER, 'EPIC': dv_stats.K2}.get(mission_prefix, dv_stats.TESS))
             stats_df = pd.DataFrame(rows)
-            stats_df.to_csv(data_dir + '/kepler_dv_stats.csv', index=False)
+            stats_df.to_csv(data_dir + '/dv_stats.csv', index=False)
             return stats_df[['bootstrap_fap', 'temp_stat', 'albedo_stat']].mean().to_dict()
         except Exception:
-            logging.exception("The Kepler DV statistics failed: using the statistics of WATSON")
+            logging.exception("The Data Validation statistics failed: using the simpler methods of WATSON")
             return None
 
     @staticmethod

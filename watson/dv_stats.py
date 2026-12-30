@@ -1,24 +1,29 @@
 """
-The three scalars of WATSON-NET that come from the Kepler Data Validation (DV), measured on a Kepler long-cadence light curve
-as the DR25 run of the Kepler pipeline measured them: the bootstrap false alarm probability, the albedo statistic and the
-planet effective temperature statistic. WATSON-NET was trained with the DR25 values.
+The three scalars of WATSON-NET that come from the Data Validation (DV) of the Kepler pipeline, measured on a light curve of
+Kepler, K2 or TESS: the bootstrap false alarm probability, the albedo statistic and the planet effective temperature statistic.
+WATSON-NET was trained with the values of Kepler DR25; the SPOC pipeline of TESS computes the same quantities.
 
-``kepler_dv_statistics`` is the entry point. Written after the public source of the pipeline (github.com/nasa/kepler-pipeline):
+``dv_statistics`` is the entry point. Written after the public source of the pipeline (github.com/nasa/kepler-pipeline):
   compute_statistics_time_series.m, set_whitening_coefficients.m, moving_circular_mad.m    single event statistics (SES)
   compute_weak_secondary_diagnostics (fold_statistics_and_apply_vetoes.m), compute_robust_statistic.m   weak secondary
   generate_histogram_by_convolution.m, estimate_mes_distribution_by_2d_convolution.m, fit_bootstrap_cdf.m   bootstrap
-  identify_and_remove_phase_shifting_harmonics.m, detrend_edges_of_time_series.m   preparation of each quarter
+  identify_and_remove_phase_shifting_harmonics.m, detrend_edges_of_time_series.m   preparation of each segment
   perform_dv_secondary_modeling.m   albedo and temperature
 with the parameters of the DR25 runs (parameters/tps_dv/Q01-to-Q17_*). The autoregressive fill of the gaps and of the removed
 transits follows the idea of the pipeline and is not a line by line port. The fill is a random draw: the values change a little
-with the seed, so ``kepler_dv_statistics`` averages several.
+with the seed, so ``dv_statistics`` averages several.
 
-Compared with DR25 on 350 KOIs that were not used to write it, with the catalogue star and size (no DR25 detection value):
-Spearman 0.975 for the MES, 0.63 for the temperature statistic and 0.70 for the albedo statistic. Weak detections whose DR25
-false alarm probability is above 1e-7 are not reproduced.
+The cadence and the segments come from the times, so a new sector needs no change here.
+
+Spearman correlation with the official values, with the size and star of the catalogue, on signals not used to write it:
+  350 KOIs against DR25            0.95 MES, 0.62 temperature, 0.70 albedo
+  74 TOIs against the SPOC reports 0.30 temperature, 0.42 albedo (median distances of 1.5 and 0.6; 3.0 and 1.4 with the simpler
+                                   methods of WATSON, whose correlations are 0.34 and 0.44)
+Weak detections whose DR25 false alarm probability is above 1e-7 are not reproduced. K2 was not compared.
 """
 import logging
 import os
+from collections import namedtuple
 from multiprocessing import Pool
 
 import numpy as np
@@ -30,15 +35,17 @@ from scipy.optimize import least_squares
 from scipy.special import log_ndtr, ndtr, ndtri
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CADENCE = 0.0204336008                       # d, long cadence
-T_CADENCE0 = 108.931756                      # BKJD of cadence number 0
-PER_HOUR = 1 / (CADENCE * 24)
-QUARTERS = [(568, 1043), (1105, 2743), (2965, 7318), (7404, 11773), (11914, 16310), (16373, 21006), (21069, 25466), (25509, 29883),
-            (30657, 33935), (34237, 39004), (39049, 43621), (43667, 48420), (48473, 52516), (52551, 56971), (57024, 61780),
-            (61886, 66665), (66712, 70914), (70976, 72531)]
-FIRST, LAST = QUARTERS[0][0], QUARTERS[-1][1]
-PULSES = np.array([1.5, 3, 6, 12, 15])     # h, the only trial durations present in the DR25 table
-VAR_WINDOW, SUPER, RHO, PEAK_RANGE, MIN_SES, HAIRCUT = 7, 3, 0.95, 2.0, 3, 12.0
+LONG_CADENCE = 0.0204336008                  # d, Kepler long cadence: shorter cadences are binned to the multiple closest to it
+SEGMENT_GAP, SEGMENT_MIN = 0.6, 200          # d without data that ends a segment; points that a segment needs
+FILL_MIN = 100                               # good points left that a segment needs to be filled and to count
+BIN_MIN = 0.5                                # fraction of the points of a bin that it needs
+PULSES = np.array([1, 1.5, 2, 2.5, 3, 3.5, 4.5, 5, 6, 7.5, 9, 10.5, 12.5, 15])     # h, trial durations of the TESS pipeline
+KEPLER_PULSES = np.array([1.5, 3, 6, 12, 15])     # h, the only ones present in the DR25 table
+# BKJD between the quarters of Kepler, a mission that will have no more. Cutting at the gaps also cuts at the monthly pauses, and the
+# temperature statistic of 350 KOIs correlated less with DR25 (0.57 against 0.62)
+KEPLER_QUARTERS = np.array([130.88, 167.25, 259.34, 350.94, 442.85, 538.8, 629.73, 727.46, 805.43,
+                            906.38, 1000.74, 1098.87, 1182.38, 1273.6, 1372.4, 1471.62, 1558.59])
+VAR_WINDOW, SUPER, RHO, PEAK_RANGE, HAIRCUT = 7, 3, 0.95, 2.0, 12.0
 BIN, MAX_BINS, RESOLUTION, SEARCH = 0.1, 4096, 256, 7.1
 GAP_LONG, GAP_PAD = 20, 12                     # cadences
 ZERO_DAYS, ZERO_DENSITY, N_PEAKS, PEAK_MAX, PEAK_FLOOR = 2.0, 4.0, 3, 7.1, 2.0
@@ -197,7 +204,8 @@ def _solve(A, y):
 def fill(y, bad, rng, order=25):
     """Replace the bad points by a random draw from an autoregressive model of the series conditioned on all the good points."""
     good = np.flatnonzero(~bad); n = len(y); miss = np.flatnonzero(bad)
-    if len(good) < 200: return np.zeros_like(y)
+    if len(good) < FILL_MIN: return np.zeros_like(y)
+    order = min(order, len(good) // 8)
     if not len(miss): return y.copy()
     x = np.interp(np.arange(n), good, y[good]); c = np.median(y[good]); x = x - c
     L = np.lib.stride_tricks.sliding_window_view(x, order + 1); ok = np.lib.stride_tricks.sliding_window_view(~bad, order + 1).mean(1) == 1
@@ -218,18 +226,27 @@ def fill(y, bad, rng, order=25):
 
 
 class Curve:
-    """Quarter-stitched light curve on the regular grid of long cadences."""
-    def __init__(self, time, flux, seed=0):
+    """Light curve on a regular grid of about 30 minutes, in segments (sectors, quarters or orbits) that are treated apart: the star
+    falls on another detector or the trends start again. The cadence and the segments come from the times, not from a calendar."""
+    def __init__(self, time, flux, seed=0, boundaries=None):
         self.rng = np.random.default_rng(seed)
-        n = np.round((np.asarray(time) - T_CADENCE0) / CADENCE).astype(int); f = np.asarray(flux, float)
-        ok = np.isfinite(f) & (f != 0) & (n >= FIRST) & (n <= LAST); n, f = n[ok], f[ok]
-        self.y, self.gap = np.zeros(LAST - FIRST + 1), np.ones(LAST - FIRST + 1, bool); self.quarters = []
-        for a, b in QUARTERS:
-            m = (n >= a) & (n <= b)
-            if m.sum() < 200: continue
-            med = np.median(f[m])
-            if not med > 0: continue
-            self.y[n[m] - FIRST] = f[m] / med - 1; self.gap[n[m] - FIRST] = False; self.quarters.append(slice(a - FIRST, b - FIRST + 1))
+        time, flux = np.asarray(time, float), np.asarray(flux, float); ok = np.isfinite(time) & np.isfinite(flux) & (flux != 0)
+        time, k = np.unique(time[ok], return_index=True); flux = flux[ok][k]
+        if len(time) < SEGMENT_MIN: raise ValueError(f"Only {len(time)} valid points")
+        native = np.median(np.diff(time)); index = np.r_[0, np.cumsum(np.maximum(np.round(np.diff(time) / native), 1))]
+        native = np.polyfit(index, time, 1)[0]                        # the median of the differences has the motion of the spacecraft
+        per_bin = max(int(round(LONG_CADENCE / native)), 1); self.cadence = native * per_bin
+        self.t0 = time[0] + (per_bin - 1) / 2 * native; n = np.maximum(np.round((time - self.t0) / self.cadence).astype(int), 0)
+        size = n[-1] + 1; count = np.bincount(n, minlength=size); total = np.bincount(n, flux, minlength=size)
+        self.gap = count < max(per_bin * BIN_MIN, 1); self.y = np.zeros(size); self.quarters = []
+        good = np.flatnonzero(~self.gap)
+        if boundaries is None: cut = np.flatnonzero(np.diff(good) * self.cadence > SEGMENT_GAP) + 1
+        else: cut = np.searchsorted(self.t0 + good * self.cadence, boundaries)
+        for part in np.split(good, cut):
+            f = total[part] / count[part]; med = np.median(f) if len(part) >= SEGMENT_MIN else 0
+            if not med > 0: self.gap[part] = True; continue
+            self.y[part] = f / med - 1; self.quarters.append(slice(part[0], part[-1] + 1))
+        if not self.quarters: raise ValueError("No segment with enough points")
         self.weight = ~self.gap
         for q in self.quarters:                                       # no weight next to quarter edges and long gaps
             g = np.r_[True, self.gap[q], True].astype(int); d = np.diff(g); a, b = np.flatnonzero(d == 1), np.flatnonzero(d == -1)     # gap starts, ends
@@ -248,6 +265,7 @@ class Curve:
         mask = mask & ~self.gap
         for q in self.quarters:
             if mask[q].any(): self.x[q] = fill(self.x[q], mask[q], self.rng)
+            if (~(mask | self.gap)[q]).sum() < FILL_MIN: self.weight[q] = False
         self.weight = self.weight & ~mask
 
     def haircut(self, width=3, loops=5):
@@ -258,19 +276,21 @@ class Curve:
             self.remove(m)
         return self
 
+    def times(self):
+        return self.t0 + np.arange(len(self.x)) * self.cadence
+
     def copy(self):
         c = object.__new__(Curve); c.__dict__.update(self.__dict__); c.x, c.weight = self.x.copy(), self.weight.copy(); return c
 
 
-def in_transit(period, epoch, half_width, n=LAST - FIRST + 1):
-    """Cadences closer than half_width (d) to a transit."""
-    t = (np.arange(n) + FIRST) * CADENCE + T_CADENCE0
-    return np.abs((t - epoch + period / 2) % period - period / 2) < half_width
+def in_transit(curve, period, epoch, half_width):
+    """Cadences of the grid closer than half_width (d) to a transit."""
+    return np.abs((curve.times() - epoch + period / 2) % period - period / 2) < half_width
 
 
-def trial_width(duration):
+def trial_width(duration, cadence, pulses=PULSES):
     """Trial pulse (cadences) closest to a transit duration (h), when the one of the detection is not known."""
-    return int(round(PULSES[np.argmin(np.abs(np.log(PULSES / duration)))] * PER_HOUR))
+    return int(round(pulses[np.argmin(np.abs(np.log(pulses / duration)))] / (cadence * 24)))
 
 
 def pulse(width):
@@ -344,13 +364,13 @@ def robustfit(x, y):
     return b, sig / np.sqrt(x @ x), w
 
 
-def weak_secondary(curve, period, epoch, width):
+def weak_secondary(curve, period, epoch, width, min_events=3):
     """Depth (ppm), uncertainty, MES and phase (d) of the strongest dip away from the transit."""
-    P = period / CADENCE; pad = max(min(np.ceil(width * PEAK_RANGE), np.ceil(.5 * (.5 * P - width))), 0)
-    c = curve.copy(); mask = in_transit(period, epoch, (width / 2 + pad) * CADENCE); c.remove(mask); st = Statistics(c, width)
+    P = period / curve.cadence; pad = max(min(np.ceil(width * PEAK_RANGE), np.ceil(.5 * (.5 * P - width))), 0)
+    c = curve.copy(); mask = in_transit(curve, period, epoch, (width / 2 + pad) * curve.cadence); c.remove(mask); st = Statistics(c, width)
     w = np.repeat(c.weight & ~mask, SUPER); C, N2 = st.corr.ravel() * w, st.norm.ravel() ** 2 * w
-    step = min((1 - RHO) * width * SUPER, 1.); mes, lag = _fold(C, N2, P * SUPER, step, MIN_SES)
-    ok = lag <= len(C) - (MIN_SES - 1) * P * SUPER - 1; mes, lag = mes[ok], lag[ok]
+    step = min((1 - RHO) * width * SUPER, 1.); mes, lag = _fold(C, N2, P * SUPER, step, min_events)
+    ok = lag <= len(C) - (min_events - 1) * P * SUPER - 1; mes, lag = mes[ok], lag[ok]
     if not (mes != 0).any(): return dict(depth=0., err=-1., mes=0., phase=np.nan, mad=-1.)
     k = _peak(mes); z = mes[mes != 0]; idx = np.floor(lag[k] + np.arange(int(len(C) / (P * SUPER)) + 1) * P * SUPER + .5).astype(int); idx = idx[idx < len(C)]; idx = idx[N2[idx] > 0]
     model = np.zeros(len(c.x)); sh = width // 2
@@ -360,7 +380,7 @@ def weak_secondary(curve, period, epoch, width):
     out = dict(depth=0., err=-1., mes=mes[k], mad=np.median(np.abs(z - np.median(z))), median=np.median(z))
     if m.sum() > 3:
         d, e, _ = robustfit(x[m], y[m]); out.update(depth=d * 1e6, err=e * 1e6)
-    t = (lag[k] / SUPER + FIRST) * CADENCE + T_CADENCE0; out['phase'] = (t - epoch + period / 2) % period - period / 2
+    t = lag[k] / SUPER * curve.cadence + curve.t0; out['phase'] = (t - epoch + period / 2) % period - period / 2
     return out
 
 
@@ -375,17 +395,17 @@ def _peak(m):
 
 def transit_mes(curve, period, epoch, width):
     """Multiple event statistic at the ephemeris (best phase within half a duration)."""
-    clean = curve.copy(); clean.remove(in_transit(period, epoch, (width / 2 + min(np.ceil(width * .5), 4)) * CADENCE))
+    clean = curve.copy(); clean.remove(in_transit(curve, period, epoch, (width / 2 + min(np.ceil(width * .5), 4)) * curve.cadence))
     st = Statistics(curve, width, clean); w = np.repeat(curve.weight, SUPER); C, N2 = st.corr.ravel() * w, st.norm.ravel() ** 2 * w
-    mes, lag = _fold(C, N2, period / CADENCE * SUPER, 1., 1); t = (lag / SUPER + FIRST) * CADENCE + T_CADENCE0
-    near = np.abs((t - epoch + period / 2) % period - period / 2) < width * CADENCE / 2
+    mes, lag = _fold(C, N2, period / curve.cadence * SUPER, 1., 1); t = lag / SUPER * curve.cadence + curve.t0
+    near = np.abs((t - epoch + period / 2) % period - period / 2) < width * curve.cadence / 2
     return mes[near].max() if near.any() else np.nan
 
 
 def transit_depth(curve, period, epoch, width):
     """Depth (ppm) and uncertainty of the transit itself, with the same robust fit as the weak secondary."""
-    clean = curve.copy(); clean.remove(in_transit(period, epoch, (width / 2 + min(np.ceil(width * .5), 4)) * CADENCE)); st = Statistics(curve, width, clean)
-    n = len(curve.x); i0 = ((epoch - T_CADENCE0) / CADENCE - FIRST) * SUPER; P = period / CADENCE * SUPER; model = np.zeros(n)
+    clean = curve.copy(); clean.remove(in_transit(curve, period, epoch, (width / 2 + min(np.ceil(width * .5), 4)) * curve.cadence)); st = Statistics(curve, width, clean)
+    n = len(curve.x); i0 = (epoch - curve.t0) / curve.cadence * SUPER; P = period / curve.cadence * SUPER; model = np.zeros(n)
     for i in np.round(i0 + np.arange(np.ceil(-i0 / P), np.floor((n * SUPER - 1 - i0) / P) + 1) * P).astype(int):
         p = st.pulse[:, i % SUPER]; j = np.arange(len(p)) + i // SUPER - width // 2; g = (j >= 0) & (j < n) & (p != 0); model[j[g]] = p[g]
     m = (model != 0) & curve.weight
@@ -427,7 +447,7 @@ def bootstrap_tail(corr, norm, n_transits):
 
 def bootstrap_model(curve, period, epoch, width, n_transits=None):
     """Gaussian (mean, std) equivalent to the bootstrap distribution, and a function that gives the FAP of a MES."""
-    pad = min(np.ceil(width * .5), 4); c = curve.copy(); mask = in_transit(period, epoch, (width / 2 + pad) * CADENCE); c.remove(mask); st = Statistics(c, width)
+    pad = min(np.ceil(width * .5), 4); c = curve.copy(); mask = in_transit(curve, period, epoch, (width / 2 + pad) * curve.cadence); c.remove(mask); st = Statistics(c, width)
     C, N = st.corr[:, 0], st.norm[:, 0]; w = c.weight & ~mask & (N > 0); ses = np.where(w, C / np.where(N > 0, N, 1), 0.)
     v = w.copy()
     for sign in (1, -1):
@@ -438,12 +458,12 @@ def bootstrap_model(curve, period, epoch, width, n_transits=None):
             while b < len(z) - 2 and (sign * ses[b] >= PEAK_FLOOR or sign * ses[b + 1] >= PEAK_FLOOR): b += 1
             while a > 1 and (sign * ses[a] >= PEAK_FLOOR or sign * ses[a - 1] >= PEAK_FLOOR): a -= 1
             v[a:b + 1] = False
-    sg = np.sign(ses); ch = (sg * np.roll(sg, 1) < 0).astype(float); k = int(round(ZERO_DAYS / CADENCE)) + 1; cnt = np.convolve(ch, np.ones(k), 'same')
+    sg = np.sign(ses); ch = (sg * np.roll(sg, 1) < 0).astype(float); k = int(round(ZERO_DAYS / curve.cadence)) + 1; cnt = np.convolve(ch, np.ones(k), 'same')
     dense = cnt > np.median(cnt[w]) / ZERO_DENSITY
     v = v & dense if (v & dense).any() else w
     if n_transits is None:
-        e = np.arange(np.ceil((T_CADENCE0 + FIRST * CADENCE - epoch) / period), np.floor((T_CADENCE0 + LAST * CADENCE - epoch) / period) + 1)
-        i = np.clip(np.round((epoch + e * period - T_CADENCE0) / CADENCE).astype(int) - FIRST, 0, len(curve.weight) - 1); n_transits = int(curve.weight[i].sum())
+        e = np.arange(np.ceil((curve.t0 - epoch) / period), np.floor((curve.times()[-1] - epoch) / period) + 1)
+        i = np.clip(np.round((epoch + e * period - curve.t0) / curve.cadence).astype(int), 0, len(curve.weight) - 1); n_transits = int(curve.weight[i].sum())
     if v.sum() < 500 or n_transits < 1: return np.nan, np.nan, n_transits, None
     x, lp = bootstrap_tail(C[v], N[v], n_transits); f = np.isfinite(lp) & (lp < -4) & (lp > -13)
     if f.sum() < 3: return np.nan, np.nan, n_transits, None
@@ -468,11 +488,16 @@ def secondary_statistics(depth, err, ror, ror_err, sma, sma_err, rp, rp_err, tef
 
 
 # ---------------------------------------------------------------- entry point
-# Medians in the development set: size of the DV fit over sqrt(depth), and its relative error times the MES
-ROR_DEPTH, ROR_SNR = 1.043, 5.5
+# What changes between missions. pulses: trial durations (h). boundaries: times between segments, None to take them from the gaps.
+# min_events: times that a secondary has to be seen. ror_depth, ror_snr: size of the planet in the DV fit over sqrt(depth), and its
+# relative error times the MES: medians of the development sets (350 KOIs; 28 TOIs with 2 min data, which resolve the ingress better)
+Mission = namedtuple("Mission", "pulses boundaries min_events ror_depth ror_snr")
+KEPLER = Mission(KEPLER_PULSES, KEPLER_QUARTERS, 3, 1.043, 5.5)
+TESS = Mission(PULSES, None, 2, 0.965, 1.5)
+K2 = Mission(PULSES, None, 2, 1.043, 5.5)            # not compared with any reference
 
 
-def planet_parameters(period, depth_ppm, mes, star):
+def planet_parameters(period, depth_ppm, mes, star, mission=KEPLER):
     """
     Planet and orbit with the error propagation of DV: exact for the star, the size of the planet approximated from the depth.
     :param star: dict with teff, radius (R_sun), mass (M_sun) and optionally teff_err, radius_err and logg_err (dex). An error
@@ -489,7 +514,7 @@ def planet_parameters(period, depth_ppm, mes, star):
 
     e_teff, e_radius = error("teff_err", .02 * teff) / teff, error("radius_err", .1 * radius) / radius
     e_gravity = error("logg_err", .05) * np.log(10)
-    ror, e_ror = ROR_DEPTH * np.sqrt(depth_ppm * 1e-6), min(ROR_SNR / max(mes, 1), 1)
+    ror, e_ror = mission.ror_depth * np.sqrt(depth_ppm * 1e-6), min(mission.ror_snr / max(mes, 1), 1)
     sma = (mass * (period / 365.25) ** 2) ** (1 / 3)
     teq, rp = teff * .7 ** .25 * np.sqrt(radius * .00465047 / (2 * sma)), ror * radius * 109.1
     return dict(ror=ror, ror_err=e_ror * ror, sma=sma, sma_err=sma * np.hypot(e_gravity / 3, 2 / 3 * e_radius), rp=rp,
@@ -497,27 +522,18 @@ def planet_parameters(period, depth_ppm, mes, star):
                 teq_err=teq * np.sqrt(e_teff ** 2 + (e_gravity / 6) ** 2 + (e_radius / 6) ** 2))
 
 
-def is_kepler_long_cadence(mission_prefix, time):
-    """Whether the times are those of the long cadences of the Kepler prime mission, the only data the port is written for."""
-    time = np.asarray(time, float)
-    time = np.unique(time[np.isfinite(time)])
-    if mission_prefix != "KIC" or len(time) < 200:
-        return False
-    return abs(np.median(np.diff(time)) / CADENCE - 1) < .05 and time[0] > T_CADENCE0 and time[-1] < T_CADENCE0 + (LAST + 1) * CADENCE
-
-
 def _one_seed(args):
-    time, flux, period, epoch, duration, depth_ppm, star, others, seed = args
-    curve = Curve(time, flux, seed=seed).haircut()
+    time, flux, period, epoch, duration, depth_ppm, star, others, seed, mission = args
+    curve = Curve(time, flux, seed, mission.boundaries).haircut()
     for other_period, other_epoch, other_duration in others:
         if abs(other_period - period) / period < 1e-3:
             continue
-        curve.remove(in_transit(other_period, other_epoch, other_duration * .75 + CADENCE) & ~in_transit(period, epoch, duration * .75))
-    width = trial_width(duration * 24)
-    secondary = weak_secondary(curve, period, epoch, width)
+        curve.remove(in_transit(curve, other_period, other_epoch, other_duration * .75 + curve.cadence) & ~in_transit(curve, period, epoch, duration * .75))
+    width = trial_width(duration * 24, curve.cadence, mission.pulses)
+    secondary = weak_secondary(curve, period, epoch, width, mission.min_events)
     fap = bootstrap_model(curve, period, epoch, width)[3]
     mes = transit_mes(curve, period, epoch, width)
-    planet = planet_parameters(period, depth_ppm, mes, star)
+    planet = planet_parameters(period, depth_ppm, mes, star, mission)
     albedo, temperature = (np.nan, np.nan) if planet is None else secondary_statistics(secondary["depth"], secondary["err"], **planet)
     return dict(seed=seed, mes=mes, secondary_mes=secondary["mes"], bootstrap_fap=np.nan if fap is None else fap(mes),
                 temp_stat=temperature, albedo_stat=albedo)
@@ -528,19 +544,21 @@ def _one_blas_thread_per_worker():
     threadpool_limits(limits=1, user_api="blas")
 
 
-def kepler_dv_statistics(time, flux, period, epoch, duration, depth_ppm, star, others=(), seeds=5, cpus=1):
+def dv_statistics(time, flux, period, epoch, duration, depth_ppm, star, others=(), seeds=5, cpus=1, mission=TESS):
     """
-    The DR25 statistics of one signal, one row per random seed of the gap filling.
-    :param time: BKJD. :param flux: PDCSAP flux, not detrended: the quarters are normalised and detrended here
-    :param period: days. :param epoch: BKJD. :param duration: days. :param depth_ppm: depth of the transit
+    The Data Validation statistics of one signal, one row per random seed of the gap filling.
+    :param time: days, in any time system (BKJD for ``KEPLER``). Shorter cadences are binned to about 30 minutes
+    :param flux: PDCSAP flux, not detrended: every segment is normalised and detrended here
+    :param period: days. :param epoch: same system as time. :param duration: days. :param depth_ppm: depth of the transit
     :param star: see ``planet_parameters``
     :param others: (period, epoch, duration), in days, of the other signals of the star, which are removed
+    :param mission: ``KEPLER``, ``K2`` or ``TESS``
     :param seeds: number of random seeds. :param cpus: seeds that run at the same time
     :return: list of dicts with mes, secondary_mes, bootstrap_fap, temp_stat and albedo_stat. The statistics have the sign of
     DR25: positive when the secondary is deeper than the planet allows, so more than 3 is the sign of an eclipsing binary (the
     ``albedo_stat`` of ``HabitabilityCalculator`` has the opposite sign)
     """
-    jobs = [(np.asarray(time, float), np.asarray(flux, float), period, epoch, duration, depth_ppm, star, tuple(others), seed)
+    jobs = [(np.asarray(time, float), np.asarray(flux, float), period, epoch, duration, depth_ppm, star, tuple(others), seed, mission)
             for seed in range(seeds)]
     if cpus > 1 and seeds > 1:
         with Pool(min(cpus, seeds), initializer=_one_blas_thread_per_worker) as pool:
@@ -548,5 +566,5 @@ def kepler_dv_statistics(time, flux, period, epoch, duration, depth_ppm, star, o
     else:
         rows = [_one_seed(job) for job in jobs]
     for row in rows:
-        logging.info("Kepler DV statistics: %s", row)
+        logging.info("Data Validation statistics: %s", row)
     return rows

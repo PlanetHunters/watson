@@ -33,7 +33,7 @@ watson/
 ├── watson.py                    # Core class (~2700 lines)
 ├── report.py                    # PDF report generation
 ├── single_transit_vetting.py    # Sheets and card report of single-transit events (MORIARTY)
-├── kepler_dv_stats.py           # DR25 Data Validation statistics for WATSON-NET (Kepler long cadence)
+├── dv_stats.py                  # Data Validation statistics for WATSON-NET (Kepler, K2, TESS)
 ├── neighbours.py                # Neighbour star catalog queries
 ├── data_validation_report/
 │   └── DvrPreparer.py          # Download official DV reports
@@ -227,21 +227,22 @@ threads free every worker starts one per core and they wait for one another (the
 `Pool` without an initializer. Do not assert seconds in a test: compare with the alternative measured in the same process, or
 check a property that does not depend on the clock (see `test_fov_pixels.py`).
 
-## The statistics of the Kepler Data Validation
+## The statistics of the Data Validation
 
-WATSON-NET was trained with three scalars of the DR25 Data Validation: the bootstrap FAP and the temperature and albedo statistics.
-On Kepler long cadence `Watson.__process` measures them with `watson/kepler_dv_stats.py`, a port of the public source of the Kepler
-pipeline; any other data still uses the simpler methods of WATSON, whose temperature statistic is not equivalent. What to know before touching it:
+WATSON-NET was trained with three scalars of the Kepler DR25 Data Validation: the bootstrap FAP and the temperature and albedo
+statistics. `watson/dv_stats.py`, a port of the public source of the Kepler pipeline, measures them for every mission; the simpler
+methods of `Watson.__process` are only the fallback when it fails (the log has the error). What to know before touching it:
 
-- **`albedo_stat` has the sign of DR25 for every mission**, `(A - 1) / error`: above 3 fails. `HabitabilityCalculator` of `lcbuilder` returns
-  the opposite sign and `Watson.__process` changes it.
-- It only knows the quarters, the cadence and the trial durations of the Kepler prime mission, and wants the PDCSAP flux, not a
-  detrended curve: with the numbered curves of SHERLOCK it reads `lc_0.csv` (`Watson.compute_kepler_dv_stats`).
-- The gaps are filled with a random draw, so the values move with the seed: the metrics are the mean of five seeds, and
-  `kepler_dv_stats.csv` has every one. Look at it when a score is close to a threshold.
-- Validated on 350 KOIs not used to write it, with the catalogue star and size: Spearman with DR25 of 0.975 (MES), 0.63 (temperature)
-  and 0.70 (albedo). WATSON-NET with these values: 153, 145 and 101 KOIs above 0.646, 0.782 and 0.961, for 154, 145 and 102 with the
-  DR25 values. Not reproduced: the FAP of weak detections (DR25 FAP above 1e-7).
+- **`albedo_stat` has the sign of DR25**, `(A - 1) / error`: above 3 fails. `HabitabilityCalculator` of `lcbuilder` returns the opposite
+  sign and `Watson.__process` changes it. Do not feed the network with the other one.
+- The cadence and the segments (sectors, orbits) come from the times: **do not add a calendar of sectors**. Only Kepler, a finished
+  mission, has the limits of its quarters written, because cutting at its monthly pauses made the values worse. What differs between
+  missions is in `KEPLER`, `K2` and `TESS`.
+- It wants the PDCSAP flux, not a detrended curve: with the numbered curves of SHERLOCK it reads `lc_0.csv`.
+- The gaps are filled with a random draw, so the values move with the seed: the metrics are the mean of five seeds, and `dv_stats.csv`
+  has every one. Look at it when a score is close to a threshold.
+- The comparisons with DR25 and with the SPOC reports are in the docstring of the module. In TESS the scale is right and the order of
+  the signals is only roughly reproduced: a TESS score of WATSON-NET is not equivalent to a Kepler one. K2 was not compared.
 
 ## The field-of-view figure
 
