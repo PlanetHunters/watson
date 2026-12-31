@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### 3.0.1
+
+- `exoml==1.7.1` and `lcbuilder==1.0.1`: a fix for the errors of masked light curves and a stricter detection of strong
+  periodicities in the automatic detrend. No change in watson code.
+
 ### Breaking
 
 - `exoml` 1.7.0 and `lcbuilder` 1.0.0: the transit search package is upstream `transitleastsquares` 2.5.2 instead of the
