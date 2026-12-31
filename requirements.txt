@@ -74,7 +74,7 @@ keras-nlp==0.21.1
 keyring==25.7.0
 kiwisolver==1.5.1
 lazy-importer==0.1.0
-lcbuilder==1.0.0
+lcbuilder==1.0.1
 libclang==18.1.1
 lightkurve==2.5.0
 llvmlite==0.50.0
